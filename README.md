@@ -133,6 +133,11 @@ asyncio.run(main())
 
 ## Простые примеры
 
+- [`examples/db_config.py`](examples/db_config.py) — настройки подключения в одном
+  месте: host, port, user, password, database и готовый `DSN`. Переопределяется
+  переменной окружения `PGPACK_DSN`.
+- [`examples/check_connection.py`](examples/check_connection.py) — проверка
+  подключения: версия сервера и число таблиц.
 - [`examples/simple_db.py`](examples/simple_db.py) — консольный CRUD через asyncpg:
   подключение, таблица `notes`, вставка, чтение, обновление, удаление.
 - [`examples/simple_tkinter_db.py`](examples/simple_tkinter_db.py) — то же самое
@@ -140,7 +145,8 @@ asyncio.run(main())
   обновить список.
 
 ```bash
-pip install "psycopg[binary]"
+pip install -r requirements.txt
+python examples/check_connection.py
 python examples/simple_db.py
 python examples/simple_tkinter_db.py
 ```

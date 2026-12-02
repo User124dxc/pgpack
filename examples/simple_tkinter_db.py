@@ -11,6 +11,7 @@
     python simple_tkinter_db.py
 
 Нужен запущенный PostgreSQL из проекта (контейнер pgpack-postgres, порт 55432).
+Параметры подключения — в db_config.py.
 """
 
 import tkinter as tk
@@ -18,7 +19,7 @@ from tkinter import messagebox, ttk
 
 import psycopg
 
-DSN = "postgresql://pgpack:pgpack@127.0.0.1:55432/pgpack"
+from db_config import DSN
 
 
 class App(tk.Tk):

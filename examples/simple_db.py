@@ -9,6 +9,7 @@
     python simple_db.py
 
 Нужен запущенный PostgreSQL из проекта (контейнер pgpack-postgres, порт 55432).
+Параметры подключения — в db_config.py.
 Установка драйвера: pip install asyncpg
 """
 
@@ -16,7 +17,7 @@ import asyncio
 
 import asyncpg
 
-DSN = "postgresql://pgpack:pgpack@127.0.0.1:55432/pgpack"
+from db_config import DSN
 
 
 async def main() -> None:
