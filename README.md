@@ -145,16 +145,17 @@ asyncio.run(main())
 - [`examples/simple_tkinter_db.py`](examples/simple_tkinter_db.py) — то же самое
   в окне Tkinter через синхронный psycopg 3: добавить заметку, удалить выбранную,
   обновить список.
-- [`examples/sqlite_packages.py`](examples/sqlite_packages.py) — форма просмотра
-  информации о пакетах на SQLite: без Docker и PostgreSQL, только стандартная
-  библиотека. При первом запуске создаёт `packages.db` и два демо-пакета.
+- [`sqlite/sqlite_packages.py`](sqlite/sqlite_packages.py) — отдельная папка
+  с формой просмотра информации о пакетах на SQLite: без Docker и PostgreSQL,
+  только стандартная библиотека. При первом запуске создаёт `packages.db`
+  и два демо-пакета.
 
 ```bash
 pip install -r requirements.txt
 python examples/check_connection.py
 python examples/simple_db.py
 python examples/simple_tkinter_db.py
-python examples/sqlite_packages.py
+python sqlite/sqlite_packages.py
 ```
 
 ## Ограничения
