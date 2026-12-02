@@ -131,16 +131,19 @@ asyncio.run(main())
 `ensure_schema`, `insert_package`, `list_packages`, `describe_package`,
 `extract_package`, `save_package`, `delete_package`.
 
-## Простой пример
+## Простые примеры
 
-Минимальный скрипт с CRUD — [`examples/simple_db.py`](examples/simple_db.py):
+- [`examples/simple_db.py`](examples/simple_db.py) — консольный CRUD через asyncpg:
+  подключение, таблица `notes`, вставка, чтение, обновление, удаление.
+- [`examples/simple_tkinter_db.py`](examples/simple_tkinter_db.py) — то же самое
+  в окне Tkinter через синхронный psycopg 3: добавить заметку, удалить выбранную,
+  обновить список.
 
 ```bash
+pip install "psycopg[binary]"
 python examples/simple_db.py
+python examples/simple_tkinter_db.py
 ```
-
-Он подключается к базе, создаёт таблицу `notes`, вставляет, читает, обновляет
-и удаляет запись.
 
 ## Ограничения
 

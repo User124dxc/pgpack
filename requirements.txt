@@ -1,1 +1,2 @@
-asyncpg>=0.30
+﻿asyncpg>=0.30
+psycopg[binary]>=3.1
