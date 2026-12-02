@@ -160,6 +160,10 @@ asyncio.run(main())
   Собранный пакет попадает в очередь отправки, кнопки «Отправить»
   меняют статус на «отправлен». При первом запуске создаёт `packages.db` и два
   демо-пакета.
+- [`sqlite/test_console.py`](sqlite/test_console.py) — два пульта для проведения
+  тестов: «Пульт тестирования» (логирование, запуск тестов и сценариев,
+  автоматоны, выборка каналов) и «Пульт команд» (команды, ожидаемые ответы
+  с галочками, лог, запуск по каналам).
 
 ```bash
 pip install -r requirements.txt
@@ -167,6 +171,7 @@ python examples/check_connection.py
 python examples/simple_db.py
 python examples/simple_tkinter_db.py
 python sqlite/sqlite_packages.py
+python sqlite/test_console.py
 ```
 
 ## Ограничения
