@@ -845,7 +845,7 @@ class App(tk.Frame):
             side="left"
         )
         self.fill_btn = ttk.Button(
-            bar, text="Заполнить…", command=self.fill_selected
+            bar, text="Заполнить данные…", command=self.fill_selected
         )
         self.fill_btn.pack(side="left", padx=6)
         ttk.Button(bar, text="Обновить", command=self.refresh).pack(side="left")
@@ -1559,7 +1559,7 @@ class NewPackageWindow(tk.Toplevel):
 
 
 class FillWindow(tk.Toplevel):
-    """Окно заполнения: что находится в каждом поле, плюс порядок полей."""
+    """Заполнение данных: каждое поле редактируется в отдельном окне редактора."""
 
     def __init__(self, app: App, package_id: int) -> None:
         super().__init__(app.winfo_toplevel())
@@ -1578,86 +1578,60 @@ class FillWindow(tk.Toplevel):
             except ValueError:
                 data = bytes(field["size"])
             field["value"] = data.hex().upper()
+        self.index = 0
 
         self.title(f"Заполнение: {self.row['name']} {self.row['version']}")
-        self.geometry("800x720")
-        self.minsize(700, 600)
+        self.geometry("720x660")
+        self.minsize(640, 560)
         self.transient(app.winfo_toplevel())
         self.grab_set()
         self.protocol("WM_DELETE_WINDOW", self._close)
 
-        head = ttk.Frame(self, padding=(8, 8, 8, 4))
+        head = ttk.Frame(self, padding=(10, 10, 10, 4))
         head.pack(fill="x")
         ttk.Label(
             head,
             text=f"Пакет: {self.row['name']} {self.row['version']}",
-            font=("Segoe UI", 10, "bold"),
+            font=("Segoe UI", 11, "bold"),
         ).pack(side="left")
-        ttk.Label(head, text=f"id={package_id}", foreground="#666666").pack(
+        self.progress_var = tk.StringVar()
+        ttk.Label(head, textvariable=self.progress_var, foreground="#666666").pack(
             side="right"
         )
 
-        fields_bar = ttk.Frame(self, padding=(8, 0, 8, 4))
-        fields_bar.pack(fill="x")
-        ttk.Button(fields_bar, text="Вверх", command=lambda: self._move(-1)).pack(
-            side="left"
+        panel = ttk.LabelFrame(self, text="Текущее поле", padding=10)
+        panel.pack(fill="x", padx=10, pady=6)
+
+        self.field_name_var = tk.StringVar()
+        ttk.Label(
+            panel, textvariable=self.field_name_var, font=("Segoe UI", 12, "bold")
+        ).pack(anchor="w")
+        self.field_info_var = tk.StringVar()
+        ttk.Label(panel, textvariable=self.field_info_var, foreground="#666666").pack(
+            anchor="w", pady=(2, 6)
         )
-        ttk.Button(fields_bar, text="Вниз", command=lambda: self._move(1)).pack(
+        self.field_value_var = tk.StringVar()
+        ttk.Entry(
+            panel,
+            textvariable=self.field_value_var,
+            state="readonly",
+            font=("Consolas", 11),
+        ).pack(fill="x")
+
+        nav = ttk.Frame(self, padding=(10, 0))
+        nav.pack(fill="x")
+        ttk.Button(nav, text="← Назад", command=self._prev).pack(side="left")
+        ttk.Button(nav, text="Данные…", command=self._edit_data).pack(
             side="left", padx=6
         )
-        ttk.Label(
-            fields_bar,
-            text="порядок полей меняет их смещения в пакете",
-            foreground="#666666",
-        ).pack(side="right")
-
-        wrap = ttk.Frame(self, padding=(8, 0))
-        wrap.pack(fill="both", expand=True)
-        self.tree = ttk.Treeview(
-            wrap,
-            columns=("offset", "name", "size", "value"),
-            show="headings",
-            selectmode="browse",
-        )
-        for key, title, width in (
-            ("offset", "Смещение", 90),
-            ("name", "Поле", 150),
-            ("size", "Размер", 80),
-            ("value", "Значение (hex)", 400),
-        ):
-            self.tree.heading(key, text=title)
-            self.tree.column(key, width=width, anchor="w")
-        self.tree.pack(side="left", fill="both", expand=True)
-        tree_scroll = ttk.Scrollbar(wrap, orient="vertical", command=self.tree.yview)
-        tree_scroll.pack(side="right", fill="y")
-        self.tree.configure(yscrollcommand=tree_scroll.set)
-        self.tree.bind("<<TreeviewSelect>>", self._on_select)
-        self.tree.bind("<Double-1>", lambda _event: self._edit_data())
-
-        edit = ttk.Frame(self, padding=(8, 6))
-        edit.pack(fill="x")
-        self.selected_var = tk.StringVar(value="Поле не выбрано")
-        ttk.Label(edit, textvariable=self.selected_var, width=26, anchor="w").pack(
-            side="left"
-        )
-        self.value_var = tk.StringVar()
-        self.value_entry = ttk.Entry(edit, textvariable=self.value_var, state="readonly")
-        self.value_entry.pack(side="left", fill="x", expand=True, padx=6)
-        self.data_btn = ttk.Button(
-            edit, text="Данные…", command=self._edit_data, state="disabled"
-        )
-        self.data_btn.pack(side="left")
-        self.clear_btn = ttk.Button(
-            edit, text="Очистить", command=self._clear_value, state="disabled"
-        )
-        self.clear_btn.pack(side="left", padx=(6, 0))
+        ttk.Button(nav, text="Далее →", command=self._next).pack(side="left")
 
         preview_frame = ttk.LabelFrame(
             self, text="Бинарный пакет (hex-дамп)", padding=6
         )
-        preview_frame.pack(fill="both", expand=True, padx=8, pady=(0, 4))
+        preview_frame.pack(fill="both", expand=True, padx=10, pady=(6, 4))
         self.preview_text = tk.Text(
-            preview_frame, height=9, wrap="none", font=("Consolas", 9)
+            preview_frame, height=10, wrap="none", font=("Consolas", 9)
         )
         self.preview_text.pack(side="left", fill="both", expand=True)
         preview_scroll = ttk.Scrollbar(
@@ -1667,7 +1641,7 @@ class FillWindow(tk.Toplevel):
         self.preview_text.configure(yscrollcommand=preview_scroll.set)
         self.preview_text.config(state="disabled")
 
-        buttons = ttk.Frame(self, padding=8)
+        buttons = ttk.Frame(self, padding=10)
         buttons.pack(fill="x")
         ttk.Button(
             buttons, text="Собрать и поставить в очередь", command=self._build
@@ -1677,58 +1651,48 @@ class FillWindow(tk.Toplevel):
         )
 
         self.status_var = tk.StringVar(
-            value="Выберите поле и нажмите «Данные…»: пакет, ручной ввод "
-            "или бинарный редактор"
+            value="Нажмите «Данные…», чтобы задать значение поля в отдельном окне"
         )
         ttk.Label(
-            self, textvariable=self.status_var, anchor="w", padding=(8, 0, 8, 6)
+            self, textvariable=self.status_var, anchor="w", padding=(10, 0, 10, 8)
         ).pack(fill="x")
 
-        self._render_tree()
+        self._show_field()
         self._update_preview()
-        if self.fields:
-            self.tree.selection_set(self.tree.get_children()[0])
-            self._on_select()
 
-    def _render_tree(self) -> None:
-        self.tree.delete(*self.tree.get_children())
-        offset = 0
-        for index, field in enumerate(self.fields):
-            self.tree.insert(
-                "",
-                "end",
-                iid=str(index),
-                values=(
-                    f"0x{offset:04X}",
-                    field["name"],
-                    f"{field['size']} Б",
-                    format_hex(bytes.fromhex(field["value"])),
-                ),
-            )
-            offset += field["size"]
-
-    def _on_select(self, _event=None) -> None:
-        selection = self.tree.selection()
-        if not selection:
+    # ------------------------------------------------------------- поле
+    def _show_field(self) -> None:
+        total = len(self.fields)
+        if total == 0:
+            self.progress_var.set("полей нет")
             return
-        index = int(selection[0])
-        field = self.fields[index]
-        self.selected_var.set(f"{field['name']} · {field['size']} Б")
+        self.progress_var.set(f"Поле {self.index + 1} из {total}")
+        field = self.fields[self.index]
+        offset = sum(item["size"] for item in self.fields[: self.index])
+        self.field_name_var.set(field["name"])
+        self.field_info_var.set(
+            f"Размер: {field['size']} Б · Смещение: 0x{offset:04X}"
+        )
         try:
             data = bytes.fromhex(field["value"])
         except ValueError:
             data = bytes(field["size"])
-        self.value_var.set(format_hex(data))
-        self.data_btn.config(state="normal")
-        self.clear_btn.config(state="normal")
+        self.field_value_var.set(format_hex(data))
+
+    def _prev(self) -> None:
+        if self.index > 0:
+            self.index -= 1
+            self._show_field()
+
+    def _next(self) -> None:
+        if self.index < len(self.fields) - 1:
+            self.index += 1
+            self._show_field()
 
     def _edit_data(self) -> None:
-        selection = self.tree.selection()
-        if not selection:
-            messagebox.showinfo("Поле", "Выберите поле в списке.")
+        if not self.fields:
             return
-        index = int(selection[0])
-        field = self.fields[index]
+        field = self.fields[self.index]
         try:
             initial = bytes.fromhex(field["value"])
         except ValueError:
@@ -1742,27 +1706,17 @@ class FillWindow(tk.Toplevel):
         )
         if data is None:
             return
-        self._apply_bytes(index, data)
-
-    def _clear_value(self) -> None:
-        selection = self.tree.selection()
-        if not selection:
-            return
-        index = int(selection[0])
-        self._apply_bytes(index, bytes(self.fields[index]["size"]))
+        self._apply_bytes(self.index, data)
 
     def _apply_bytes(self, index: int, data: bytes) -> None:
         field = self.fields[index]
         field["value"] = data.hex().upper()
-        values = list(self.tree.item(str(index), "values"))
-        values[3] = format_hex(data)
-        self.tree.item(str(index), values=values)
-        self.value_var.set(format_hex(data))
         self._persist()
         self._update_preview()
+        self._show_field()
         self.status_var.set(
-            f"Поле «{field['name']}»: {len(data)} Б — нажмите «Собрать…» "
-            "или правьте дальше"
+            f"Поле «{field['name']}»: {len(data)} Б — следующее поле кнопкой "
+            "«Далее →»"
         )
 
     def _update_preview(self) -> None:
@@ -1778,21 +1732,6 @@ class FillWindow(tk.Toplevel):
             (json.dumps(self.fields, ensure_ascii=False), self.package_id),
         )
         self.app.conn.commit()
-
-    def _move(self, delta: int) -> None:
-        selection = self.tree.selection()
-        if not selection:
-            messagebox.showinfo("Поле", "Выберите поле для перемещения.")
-            return
-        index = int(selection[0])
-        if not move_item(self.fields, index, delta):
-            return
-        self._persist()
-        self._render_tree()
-        self._update_preview()
-        self.tree.selection_set(str(index + delta))
-        self._on_select()
-        self.status_var.set("Порядок полей изменён")
 
     def _close(self) -> None:
         self.app.refresh(select_id=self.package_id)
