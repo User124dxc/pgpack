@@ -14,7 +14,12 @@
 Кнопки: «Обновить», «Добавить демо-пакет», «Копировать SHA-256», «Закрыть».
 
 Запуск (внешние библиотеки не нужны):
-    python examples/sqlite_packages.py
+    python sqlite/sqlite_packages.py
+
+Класс App — это tk.Frame (только форма); окно создаётся в main():
+    root = tk.Tk()
+    App(root)
+    root.mainloop()
 """
 
 import json
@@ -92,19 +97,23 @@ def seed_demo(conn: sqlite3.Connection) -> None:
     insert_package(conn, photos)
 
 
-class App(tk.Tk):
-    def __init__(self) -> None:
-        super().__init__()
-        self.title("Пакеты в SQLite")
-        self.geometry("1000x700")
-        self.minsize(820, 540)
+class App(tk.Frame):
+    """Форма пакетов как фрейм: окно (tk.Tk) создаётся снаружи."""
+
+    def __init__(self, master: tk.Tk) -> None:
+        super().__init__(master)
+        self.root = master
+        master.title("Пакеты в SQLite")
+        master.geometry("1000x700")
+        master.minsize(820, 540)
+        self.pack(fill="both", expand=True)
 
         self.conn = connect_db()
         seed_demo(self.conn)
         self.current_id: int | None = None
 
         self._build()
-        self.protocol("WM_DELETE_WINDOW", self.on_close)
+        master.protocol("WM_DELETE_WINDOW", self.on_close)
         self.refresh()
 
     # ------------------------------------------------------------- виджеты
@@ -365,8 +374,14 @@ class App(tk.Tk):
 
     def on_close(self) -> None:
         self.conn.close()
-        self.destroy()
+        self.root.destroy()
+
+
+def main() -> None:
+    root = tk.Tk()
+    App(root)
+    root.mainloop()
 
 
 if __name__ == "__main__":
-    App().mainloop()
+    main()
