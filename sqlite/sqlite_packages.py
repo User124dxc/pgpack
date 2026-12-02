@@ -24,7 +24,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import messagebox, ttk
 from tkinter import font as tkfont
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -455,7 +455,6 @@ class DataDialog(tk.Toplevel):
         self.size = size
         self.pad = pad
         self.result: bytes | None = None
-        self._file_bytes: bytes | None = None
         self._value = initial[:size] if pad else initial
         if pad:
             self._value = self._value.ljust(size, b"\x00")
@@ -481,22 +480,18 @@ class DataDialog(tk.Toplevel):
 
         self.notebook = ttk.Notebook(self)
         self.notebook.pack(fill="both", expand=True, padx=10, pady=6)
-        self.packet_tab = ttk.Frame(self.notebook, padding=8)
         self.manual_tab = ttk.Frame(self.notebook, padding=8)
         self.editor_tab = ttk.Frame(self.notebook, padding=8)
-        self.notebook.add(self.packet_tab, text="  Пакет  ")
         self.notebook.add(self.manual_tab, text="  Руками  ")
         self.notebook.add(self.editor_tab, text="  Редактор  ")
 
-        self._build_packet_tab()
         self._build_manual_tab()
         self._build_editor_tab()
 
         footer = ttk.Frame(self, padding=(10, 4, 10, 10))
         footer.pack(fill="x")
         self.status_var = tk.StringVar(
-            value="«Пакет» — взять байты из файла, «Руками» — ввести hex, "
-            "«Редактор» — править байты в сетке."
+            value="«Руками» — ввести hex, «Редактор» — править байты в сетке."
         )
         ttk.Label(
             footer,
@@ -530,45 +525,6 @@ class DataDialog(tk.Toplevel):
         self.geometry(f"{width}x{height}+{x}+{y}")
 
     # ------------------------------------------------------------- вкладки
-    def _build_packet_tab(self) -> None:
-        row = ttk.Frame(self.packet_tab)
-        row.pack(fill="x")
-        ttk.Label(row, text="Файл:").pack(side="left")
-        self.file_var = tk.StringVar()
-        ttk.Entry(row, textvariable=self.file_var, state="readonly").pack(
-            side="left", fill="x", expand=True, padx=6
-        )
-        ttk.Button(row, text="Выбрать…", command=self._choose_file).pack(
-            side="left"
-        )
-
-        self.file_info = ttk.Label(
-            self.packet_tab, text="Файл не выбран", foreground="#666666"
-        )
-        self.file_info.pack(fill="x", pady=(4, 2))
-
-        ttk.Label(
-            self.packet_tab,
-            text="Байты файла попадут в поле; лишние обрежутся по размеру поля.",
-            foreground="#666666",
-        ).pack(fill="x", pady=(0, 4))
-
-        wrap = ttk.Frame(self.packet_tab)
-        wrap.pack(fill="both", expand=True)
-        self.packet_preview = tk.Text(
-            wrap, wrap="none", font=("Consolas", 9), state="disabled"
-        )
-        self.packet_preview.pack(side="left", fill="both", expand=True)
-        scroll = ttk.Scrollbar(
-            wrap, orient="vertical", command=self.packet_preview.yview
-        )
-        scroll.pack(side="right", fill="y")
-        self.packet_preview.configure(yscrollcommand=scroll.set)
-        self.packet_preview.config(state="normal")
-        self.packet_preview.insert("1.0", "(файл не выбран)")
-        self.packet_preview.config(state="disabled")
-        self.packet_preview.configure(foreground="#8a949e")
-
     def _build_manual_tab(self) -> None:
         ttk.Label(
             self.manual_tab,
@@ -644,80 +600,29 @@ class DataDialog(tk.Toplevel):
             return
         self._commit(self._tab)
         self._tab = index
-        if index == 1:
+        if index == 0:
             self.manual_text.delete("1.0", "end")
             self.manual_text.insert("1.0", format_hex_lines(self._value))
             self._manual_changed()
             self.manual_text.focus_set()
-        elif index == 2:
+        else:
             self.editor.set_bytes(self._value)
             self._editor_changed()
             self.editor.canvas.focus_set()
 
     def _commit(self, index: int) -> None:
-        if index == 1:
+        if index == 0:
             try:
                 self._value = parse_hex_text(self.manual_text.get("1.0", "end"))
             except ValueError:
                 pass
-        elif index == 2:
+        else:
             self._value = self.editor.get_bytes()
 
     # ------------------------------------------------------------- действия
-    def _choose_file(self) -> None:
-        path = filedialog.askopenfilename(
-            parent=self, title="Выберите файл-пакет"
-        )
-        if not path:
-            return
-        try:
-            total = Path(path).stat().st_size
-        except OSError as exc:
-            messagebox.showerror("Файл", str(exc), parent=self)
-            return
-        limit = self.size
-        if total > limit:
-            if not messagebox.askyesno(
-                "Файл больше поля",
-                f"Файл {format_size(total)}, а поле — {limit} Б.\n"
-                f"Взять первые {limit} байт?",
-                parent=self,
-            ):
-                return
-        try:
-            with open(path, "rb") as stream:
-                data = stream.read(limit)
-        except OSError as exc:
-            messagebox.showerror("Файл", str(exc), parent=self)
-            return
-        self._file_bytes = data
-        self.file_var.set(path)
-        self.file_info.config(
-            text=f"{Path(path).name} · {format_size(total)} · "
-            f"в поле — {len(data)} Б"
-        )
-        preview = hex_dump(data[:1024])
-        if len(data) > 1024:
-            preview += f"\n… ещё {len(data) - 1024} байт"
-        self.packet_preview.config(state="normal")
-        self.packet_preview.delete("1.0", "end")
-        self.packet_preview.insert("1.0", preview)
-        self.packet_preview.configure(foreground="#111111")
-        self.packet_preview.config(state="disabled")
-        self.status_var.set(
-            "Пакет выбран: нажмите «Готово», чтобы записать байты в поле."
-        )
-
     def _collect(self) -> bytes | None:
         index = self.notebook.index(self.notebook.select())
         if index == 0:
-            if self._file_bytes is None:
-                messagebox.showwarning(
-                    "Данные", "Сначала выберите файл-пакет.", parent=self
-                )
-                return None
-            return self._file_bytes
-        if index == 1:
             try:
                 return parse_hex_text(self.manual_text.get("1.0", "end"))
             except ValueError as exc:
