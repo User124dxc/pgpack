@@ -1,15 +1,15 @@
-"""Форма пакетов в SQLite: справочник полей → шапка → заполнение → очередь.
+"""Форма пакетов в SQLite: поля в шапке → заполнение значений → очередь.
 
 Как устроено:
-  1. Кнопка «Поля…» — справочник полей в базе: имя, размер в байтах, описание.
-     Поля создаются один раз и переиспользуются всеми пакетами.
-  2. «Новый пакет…» — имя, версия, автор, описание и выбор полей из справочника.
-     В базе появляется шапка со статусом draft и снимком выбранных полей.
-  3. «Заполнить…» — окно-бинарный редактор: у каждого поля видны смещение,
-     размер и hex-значение; внизу hex-дамп собираемого пакета.
-  4. «Собрать и поставить в очередь» — значения дополняются нулями до размера
+  1. «Новый пакет…» — имя, версия, автор, описание и СПИСОК ПОЛЕЙ.
+     У каждого поля сразу задаётся имя и размер в байтах; поля можно
+     удалять и переставлять местами. Создаётся шапка (статус draft).
+  2. «Заполнить…» — отдельное окно: для каждого поля задаётся, что в нём
+     находится — hex-значение, как в бинарном редакторе; поля можно
+     переставлять. Внизу — hex-дамп собираемого пакета.
+  3. «Собрать и поставить в очередь» — значения дополняются нулями до размера
      поля, собирается PGPK-пакет, статус меняется на queued.
-  5. «Отправить» / «Отправить все» — статус sent.
+  4. «Отправить» / «Отправить все» — статус sent.
 
 Внешние библиотеки не нужны: sqlite3 и tkinter входят в Python.
 
@@ -58,15 +58,6 @@ CREATE TABLE IF NOT EXISTS packages (
 )
 """
 
-FIELDS_SCHEMA = """
-CREATE TABLE IF NOT EXISTS fields (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    name        TEXT    NOT NULL UNIQUE,
-    size        INTEGER NOT NULL,
-    description TEXT    NOT NULL DEFAULT ''
-)
-"""
-
 EXTRA_COLUMNS = {
     "author": "TEXT NOT NULL DEFAULT ''",
     "description": "TEXT NOT NULL DEFAULT ''",
@@ -76,12 +67,6 @@ EXTRA_COLUMNS = {
     "queued_at": "TEXT",
     "sent_at": "TEXT",
 }
-
-DEFAULT_FIELDS = [
-    ("header", 4, "Заголовок пакета"),
-    ("payload", 8, "Полезная нагрузка"),
-    ("crc", 4, "Контрольная сумма"),
-]
 
 
 # --------------------------------------------------------------------------
@@ -157,8 +142,16 @@ def zero_value(size: int) -> str:
     return bytes(size).hex().upper()
 
 
+def move_item(items: list, index: int, delta: int) -> bool:
+    new_index = index + delta
+    if not (0 <= new_index < len(items)):
+        return False
+    items[index], items[new_index] = items[new_index], items[index]
+    return True
+
+
 # --------------------------------------------------------------------------
-# SQLite: справочник полей и пакеты
+# SQLite
 # --------------------------------------------------------------------------
 
 
@@ -166,9 +159,7 @@ def connect_db() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute(SCHEMA)
-    conn.execute(FIELDS_SCHEMA)
     _migrate(conn)
-    seed_fields(conn)
     conn.commit()
     return conn
 
@@ -182,52 +173,6 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "UPDATE packages SET status = 'queued' "
         "WHERE status = 'draft' AND length(data) > 0"
     )
-    conn.commit()
-
-
-def list_fields(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    return conn.execute("SELECT * FROM fields ORDER BY id").fetchall()
-
-
-def create_field(
-    conn: sqlite3.Connection, name: str, size: int, description: str = ""
-) -> int:
-    cursor = conn.execute(
-        "INSERT INTO fields (name, size, description) VALUES (?, ?, ?)",
-        (name, size, description),
-    )
-    conn.commit()
-    return int(cursor.lastrowid)
-
-
-def update_field(
-    conn: sqlite3.Connection,
-    field_id: int,
-    name: str,
-    size: int,
-    description: str,
-) -> None:
-    conn.execute(
-        "UPDATE fields SET name = ?, size = ?, description = ? WHERE id = ?",
-        (name, size, description, field_id),
-    )
-    conn.commit()
-
-
-def delete_field(conn: sqlite3.Connection, field_id: int) -> None:
-    conn.execute("DELETE FROM fields WHERE id = ?", (field_id,))
-    conn.commit()
-
-
-def seed_fields(conn: sqlite3.Connection) -> None:
-    """Заполнить справочник тремя полями при первом запуске."""
-    if conn.execute("SELECT count(*) FROM fields").fetchone()[0]:
-        return
-    for name, size, description in DEFAULT_FIELDS:
-        conn.execute(
-            "INSERT INTO fields (name, size, description) VALUES (?, ?, ?)",
-            (name, size, description),
-        )
     conn.commit()
 
 
@@ -265,7 +210,6 @@ def create_header(
     description: str,
     fields: list[dict],
 ) -> int:
-    """Создать шапку: поля — снимок выбранных полей справочника."""
     cursor = conn.execute(
         "INSERT INTO packages "
         "(name, version, author, description, fields, status, size_bytes, "
@@ -373,17 +317,14 @@ class App(tk.Frame):
     def _build(self) -> None:
         bar = ttk.Frame(self, padding=(8, 8, 8, 4))
         bar.pack(side="top", fill="x")
-        ttk.Button(bar, text="Поля…", command=self.manage_fields).pack(side="left")
         ttk.Button(bar, text="Новый пакет…", command=self.new_package).pack(
-            side="left", padx=6
+            side="left"
         )
         self.fill_btn = ttk.Button(
             bar, text="Заполнить…", command=self.fill_selected
         )
-        self.fill_btn.pack(side="left")
-        ttk.Button(bar, text="Обновить", command=self.refresh).pack(
-            side="left", padx=6
-        )
+        self.fill_btn.pack(side="left", padx=6)
+        ttk.Button(bar, text="Обновить", command=self.refresh).pack(side="left")
         self.count_label = ttk.Label(bar, text="")
         self.count_label.pack(side="left", padx=10)
         ttk.Button(bar, text="Закрыть", command=self.on_close).pack(side="right")
@@ -651,8 +592,7 @@ class App(tk.Frame):
                 }
             )
             self.status_var.set(
-                "Шапка пакета: в «Заполнить…» можно добавить/удалить поля "
-                "и задать значения"
+                "Шапка: поля и размеры заданы, значения — в «Заполнить…»"
             )
             return
 
@@ -705,9 +645,6 @@ class App(tk.Frame):
 
     # ------------------------------------------------------------- действия
 
-    def manage_fields(self) -> None:
-        FieldsWindow(self)
-
     def new_package(self) -> None:
         NewPackageWindow(self)
 
@@ -726,6 +663,12 @@ class App(tk.Frame):
             messagebox.showinfo(
                 "Пакет уже заполнен",
                 "Заполнять можно только пакет со статусом «шапка».",
+            )
+            return
+        if not parse_fields(row["fields"]):
+            messagebox.showinfo(
+                "Нет полей",
+                "В пакете нет полей. Создайте пакет заново и добавьте поля.",
             )
             return
         FillWindow(self, pid)
@@ -761,208 +704,18 @@ class App(tk.Frame):
         self.root.destroy()
 
 
-class FieldsWindow(tk.Toplevel):
-    """Справочник полей: создание, изменение и удаление полей пакетов."""
-
-    def __init__(self, app: App) -> None:
-        super().__init__(app.winfo_toplevel())
-        self.app = app
-        self.title("Поля пакетов — справочник")
-        self.geometry("640x460")
-        self.minsize(560, 400)
-        self.transient(app.winfo_toplevel())
-        self.grab_set()
-        self.rows: list[sqlite3.Row] = []
-
-        bar = ttk.Frame(self, padding=(8, 8, 8, 4))
-        bar.pack(fill="x")
-        ttk.Button(bar, text="Добавить…", command=self._add).pack(side="left")
-        ttk.Button(bar, text="Изменить…", command=self._edit).pack(
-            side="left", padx=6
-        )
-        ttk.Button(bar, text="Удалить", command=self._delete).pack(side="left")
-        ttk.Button(bar, text="Закрыть", command=self.destroy).pack(side="right")
-
-        wrap = ttk.Frame(self, padding=(8, 0))
-        wrap.pack(fill="both", expand=True)
-        self.tree = ttk.Treeview(
-            wrap,
-            columns=("id", "name", "size", "description"),
-            show="headings",
-            selectmode="browse",
-        )
-        for key, title, width in (
-            ("id", "ID", 45),
-            ("name", "Имя поля", 150),
-            ("size", "Размер", 80),
-            ("description", "Описание", 300),
-        ):
-            self.tree.heading(key, text=title)
-            self.tree.column(key, width=width, anchor="w")
-        self.tree.pack(side="left", fill="both", expand=True)
-        scroll = ttk.Scrollbar(wrap, orient="vertical", command=self.tree.yview)
-        scroll.pack(side="right", fill="y")
-        self.tree.configure(yscrollcommand=scroll.set)
-
-        self.status_var = tk.StringVar(value="")
-        ttk.Label(
-            self, textvariable=self.status_var, anchor="w", padding=(8, 4)
-        ).pack(fill="x")
-
-        self.refresh()
-
-    def refresh(self) -> None:
-        self.rows = list_fields(self.app.conn)
-        self.tree.delete(*self.tree.get_children())
-        for row in self.rows:
-            self.tree.insert(
-                "",
-                "end",
-                iid=str(row["id"]),
-                values=(row["id"], row["name"], f"{row['size']} Б", row["description"]),
-            )
-        self.status_var.set(f"Полей в справочнике: {len(self.rows)}")
-
-    def _selected(self) -> sqlite3.Row | None:
-        selection = self.tree.selection()
-        if not selection:
-            messagebox.showinfo("Поле", "Выберите поле в списке.")
-            return None
-        index = self.tree.index(selection[0])
-        if 0 <= index < len(self.rows):
-            return self.rows[index]
-        return None
-
-    def _add(self) -> None:
-        FieldEditWindow(self, None, self._save)
-
-    def _edit(self) -> None:
-        row = self._selected()
-        if row is not None:
-            FieldEditWindow(self, row, self._save)
-
-    def _delete(self) -> None:
-        row = self._selected()
-        if row is None:
-            return
-        if not messagebox.askyesno(
-            "Удаление поля",
-            f"Удалить поле «{row['name']}» из справочника?\n"
-            "Уже созданные пакеты не изменятся.",
-        ):
-            return
-        delete_field(self.app.conn, int(row["id"]))
-        self.refresh()
-        self.status_var.set(f"Поле «{row['name']}» удалено")
-
-    def _save(
-        self,
-        field_id: int | None,
-        name: str,
-        size: int,
-        description: str,
-    ) -> bool:
-        try:
-            if field_id is None:
-                create_field(self.app.conn, name, size, description)
-            else:
-                update_field(self.app.conn, field_id, name, size, description)
-        except sqlite3.IntegrityError:
-            messagebox.showerror(
-                "Поле уже есть", f"Поле с именем «{name}» уже существует."
-            )
-            return False
-        self.refresh()
-        self.status_var.set(f"Поле «{name}» сохранено")
-        return True
-
-
-class FieldEditWindow(tk.Toplevel):
-    """Добавление или изменение одного поля справочника."""
-
-    def __init__(
-        self,
-        owner: FieldsWindow,
-        row: sqlite3.Row | None,
-        on_save,
-    ) -> None:
-        super().__init__(owner)
-        self.owner = owner
-        self.row = row
-        self.on_save = on_save
-        self.title("Поле" if row is None else f"Поле «{row['name']}»")
-        self.geometry("420x260")
-        self.transient(owner)
-        self.grab_set()
-
-        form = ttk.Frame(self, padding=10)
-        form.pack(fill="both", expand=True)
-
-        self.name_var = tk.StringVar(value=row["name"] if row else "")
-        self.size_var = tk.StringVar(value=str(row["size"]) if row else "4")
-        self.description_var = tk.StringVar(
-            value=row["description"] if row else ""
-        )
-
-        for title, variable in (
-            ("Имя поля:", self.name_var),
-            ("Размер, байт:", self.size_var),
-            ("Описание:", self.description_var),
-        ):
-            row_frame = ttk.Frame(form)
-            row_frame.pack(fill="x", pady=4)
-            ttk.Label(row_frame, text=title, width=14, anchor="w").pack(side="left")
-            ttk.Entry(row_frame, textvariable=variable).pack(
-                side="left", fill="x", expand=True
-            )
-
-        ttk.Label(
-            form,
-            text=f"Размер — от 1 до {MAX_FIELD_SIZE} байт. "
-            "Значение поля задаётся при заполнении пакета.",
-            foreground="#666666",
-            wraplength=380,
-            justify="left",
-        ).pack(fill="x", pady=(8, 0))
-
-        buttons = ttk.Frame(form)
-        buttons.pack(fill="x", pady=(10, 0))
-        ttk.Button(buttons, text="Сохранить", command=self._save).pack(side="left")
-        ttk.Button(buttons, text="Отмена", command=self.destroy).pack(
-            side="left", padx=6
-        )
-
-    def _save(self) -> None:
-        name = self.name_var.get().strip()
-        if not name:
-            messagebox.showwarning("Поле", "Укажите имя поля.")
-            return
-        try:
-            size = int(self.size_var.get().strip())
-        except ValueError:
-            messagebox.showwarning("Поле", "Размер поля должен быть числом.")
-            return
-        if not 1 <= size <= MAX_FIELD_SIZE:
-            messagebox.showwarning(
-                "Поле", f"Размер — от 1 до {MAX_FIELD_SIZE} байт."
-            )
-            return
-        field_id = int(self.row["id"]) if self.row is not None else None
-        if self.on_save(field_id, name, size, self.description_var.get().strip()):
-            self.destroy()
-
-
 class NewPackageWindow(tk.Toplevel):
-    """Создание шапки пакета с выбором полей из справочника."""
+    """Создание шапки: имя, версия, описание и поля с размерами в байтах."""
 
     def __init__(self, app: App) -> None:
         super().__init__(app.winfo_toplevel())
         self.app = app
-        self.title("Новый пакет — шапка")
-        self.geometry("700x560")
-        self.minsize(620, 480)
+        self.title("Новый пакет — шапка и поля")
+        self.geometry("680x560")
+        self.minsize(600, 480)
         self.transient(app.winfo_toplevel())
         self.grab_set()
+        self.fields: list[dict] = []
 
         form = ttk.Frame(self, padding=10)
         form.pack(fill="both", expand=True)
@@ -991,37 +744,34 @@ class NewPackageWindow(tk.Toplevel):
         self.description_text.insert("1.0", "Описание пакета")
 
         fields_frame = ttk.LabelFrame(
-            form,
-            text="Поля пакета из справочника (выберите нужные)",
-            padding=6,
+            form, text="Поля пакета (имя и размер в байтах)", padding=6
         )
         fields_frame.pack(fill="both", expand=True, pady=(8, 0))
 
-        bar = ttk.Frame(fields_frame)
-        bar.pack(fill="x", pady=(0, 4))
-        ttk.Button(bar, text="Выбрать все", command=self._select_all).pack(
-            side="left"
+        add_row = ttk.Frame(fields_frame)
+        add_row.pack(fill="x", pady=(0, 4))
+        self.field_name_var = tk.StringVar()
+        self.field_size_var = tk.StringVar(value="4")
+        ttk.Label(add_row, text="Имя:").pack(side="left")
+        ttk.Entry(add_row, textvariable=self.field_name_var, width=16).pack(
+            side="left", padx=4
         )
-        ttk.Button(bar, text="Снять выбор", command=self._clear_selection).pack(
-            side="left", padx=6
+        ttk.Label(add_row, text="Байт:").pack(side="left")
+        ttk.Entry(add_row, textvariable=self.field_size_var, width=6).pack(
+            side="left", padx=4
         )
-        ttk.Button(bar, text="Обновить список", command=self._reload).pack(
-            side="left"
+        ttk.Button(add_row, text="Добавить", command=self._add_field).pack(
+            side="left", padx=(6, 0)
         )
 
         wrap = ttk.Frame(fields_frame)
         wrap.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(
-            wrap,
-            columns=("name", "size", "description"),
-            show="headings",
-            selectmode="extended",
-            height=7,
+            wrap, columns=("name", "size"), show="headings", height=6
         )
         for key, title, width in (
-            ("name", "Имя поля", 160),
-            ("size", "Размер", 80),
-            ("description", "Описание", 300),
+            ("name", "Имя поля", 300),
+            ("size", "Размер", 100),
         ):
             self.tree.heading(key, text=title)
             self.tree.column(key, width=width, anchor="w")
@@ -1029,6 +779,23 @@ class NewPackageWindow(tk.Toplevel):
         tree_scroll = ttk.Scrollbar(wrap, orient="vertical", command=self.tree.yview)
         tree_scroll.pack(side="right", fill="y")
         self.tree.configure(yscrollcommand=tree_scroll.set)
+
+        buttons = ttk.Frame(fields_frame)
+        buttons.pack(fill="x", pady=(4, 0))
+        ttk.Button(
+            buttons, text="Удалить выбранное", command=self._remove_field
+        ).pack(side="left")
+        ttk.Button(buttons, text="Вверх", command=lambda: self._move(-1)).pack(
+            side="left", padx=6
+        )
+        ttk.Button(buttons, text="Вниз", command=lambda: self._move(1)).pack(
+            side="left"
+        )
+        ttk.Label(
+            buttons,
+            text="значения задаются в «Заполнить…»",
+            foreground="#666666",
+        ).pack(side="right")
 
         actions = ttk.Frame(form)
         actions.pack(fill="x", pady=(8, 0))
@@ -1039,44 +806,59 @@ class NewPackageWindow(tk.Toplevel):
             side="left", padx=6
         )
 
-        self._reload()
+    def _add_field(self) -> None:
+        name = self.field_name_var.get().strip()
+        if not name:
+            messagebox.showwarning("Поле", "Укажите имя поля.")
+            return
+        if any(field["name"] == name for field in self.fields):
+            messagebox.showwarning("Поле", f"Поле «{name}» уже добавлено.")
+            return
+        try:
+            size = int(self.field_size_var.get().strip())
+        except ValueError:
+            messagebox.showwarning("Поле", "Размер поля должен быть числом.")
+            return
+        if not 1 <= size <= MAX_FIELD_SIZE:
+            messagebox.showwarning(
+                "Поле", f"Размер поля — от 1 до {MAX_FIELD_SIZE} байт."
+            )
+            return
+        self.fields.append(
+            {"name": name, "size": size, "value": zero_value(size)}
+        )
+        self._render()
+        self.field_name_var.set("")
 
-    def _reload(self) -> None:
-        self.catalog = list_fields(self.app.conn)
+    def _remove_field(self) -> None:
+        selection = self.tree.selection()
+        if not selection:
+            return
+        index = self.tree.index(selection[0])
+        if 0 <= index < len(self.fields):
+            self.fields.pop(index)
+        self._render()
+
+    def _move(self, delta: int) -> None:
+        selection = self.tree.selection()
+        if not selection:
+            return
+        index = self.tree.index(selection[0])
+        if move_item(self.fields, index, delta):
+            self._render()
+            new_iid = str(index + delta)
+            if new_iid in self.tree.get_children():
+                self.tree.selection_set(new_iid)
+
+    def _render(self) -> None:
         self.tree.delete(*self.tree.get_children())
-        for row in self.catalog:
+        for index, field in enumerate(self.fields):
             self.tree.insert(
                 "",
                 "end",
-                iid=str(row["id"]),
-                values=(row["name"], f"{row['size']} Б", row["description"]),
+                iid=str(index),
+                values=(field["name"], f"{field['size']} Б"),
             )
-        self._select_all()
-
-    def _select_all(self) -> None:
-        ids = self.tree.get_children()
-        if ids:
-            self.tree.selection_set(ids)
-
-    def _clear_selection(self) -> None:
-        self.tree.selection_remove(self.tree.selection())
-
-    def _selected_fields(self) -> list[dict]:
-        selected = set(self.tree.selection())
-        fields = []
-        for iid in self.tree.get_children():
-            if iid not in selected:
-                continue
-            index = self.tree.index(iid)
-            row = self.catalog[index]
-            fields.append(
-                {
-                    "name": row["name"],
-                    "size": int(row["size"]),
-                    "value": zero_value(int(row["size"])),
-                }
-            )
-        return fields
 
     def _create(self) -> None:
         name = self.name_var.get().strip()
@@ -1086,13 +868,11 @@ class NewPackageWindow(tk.Toplevel):
                 "Проверьте поля", "Имя и версия пакета обязательны."
             )
             return
-        fields = self._selected_fields()
-        if not fields:
-            messagebox.showinfo(
-                "Пакет без полей",
-                "Поля не выбраны — пакет будет создан пустым. "
-                "Добавить поля можно в окне «Заполнить…».",
+        if not self.fields:
+            messagebox.showwarning(
+                "Нет полей", "Добавьте хотя бы одно поле пакета."
             )
+            return
         try:
             pid = create_header(
                 self.app.conn,
@@ -1100,7 +880,7 @@ class NewPackageWindow(tk.Toplevel):
                 version,
                 self.author_var.get().strip(),
                 self.description_text.get("1.0", "end").strip(),
-                fields,
+                self.fields,
             )
         except sqlite3.IntegrityError:
             messagebox.showerror(
@@ -1111,14 +891,14 @@ class NewPackageWindow(tk.Toplevel):
             return
         self.app.refresh(select_id=pid)
         self.app.status_var.set(
-            f"Создана шапка «{name}» {version}: полей {len(fields)} — "
-            "нажмите «Заполнить…»"
+            f"Создана шапка «{name}» {version}: полей {len(self.fields)} — "
+            "заполните значения"
         )
         self.destroy()
 
 
 class FillWindow(tk.Toplevel):
-    """Окно-бинарный редактор значений полей пакета."""
+    """Окно заполнения: что находится в каждом поле, плюс порядок полей."""
 
     def __init__(self, app: App, package_id: int) -> None:
         super().__init__(app.winfo_toplevel())
@@ -1139,8 +919,8 @@ class FillWindow(tk.Toplevel):
             field["value"] = data.hex().upper()
 
         self.title(f"Заполнение: {self.row['name']} {self.row['version']}")
-        self.geometry("780x700")
-        self.minsize(700, 580)
+        self.geometry("800x720")
+        self.minsize(700, 600)
         self.transient(app.winfo_toplevel())
         self.grab_set()
         self.protocol("WM_DELETE_WINDOW", self._close)
@@ -1158,18 +938,15 @@ class FillWindow(tk.Toplevel):
 
         fields_bar = ttk.Frame(self, padding=(8, 0, 8, 4))
         fields_bar.pack(fill="x")
-        ttk.Button(
-            fields_bar, text="Добавить поле", command=self._add_field
-        ).pack(side="left")
-        ttk.Button(
-            fields_bar, text="Удалить поле", command=self._remove_field
-        ).pack(side="left", padx=6)
-        ttk.Button(
-            fields_bar, text="Изменить размер", command=self._resize_field
-        ).pack(side="left")
+        ttk.Button(fields_bar, text="Вверх", command=lambda: self._move(-1)).pack(
+            side="left"
+        )
+        ttk.Button(fields_bar, text="Вниз", command=lambda: self._move(1)).pack(
+            side="left", padx=6
+        )
         ttk.Label(
             fields_bar,
-            text="поля у каждого пакета свои — изменения сохраняются сразу",
+            text="порядок полей меняет их смещения в пакете",
             foreground="#666666",
         ).pack(side="right")
 
@@ -1185,7 +962,7 @@ class FillWindow(tk.Toplevel):
             ("offset", "Смещение", 90),
             ("name", "Поле", 150),
             ("size", "Размер", 80),
-            ("value", "Значение (hex)", 390),
+            ("value", "Значение (hex)", 400),
         ):
             self.tree.heading(key, text=title)
             self.tree.column(key, width=width, anchor="w")
@@ -1290,6 +1067,7 @@ class FillWindow(tk.Toplevel):
         values = list(self.tree.item(str(index), "values"))
         values[3] = format_hex(data)
         self.tree.item(str(index), values=values)
+        self._persist()
         self._update_preview()
         self.status_var.set(
             f"Поле «{field['name']}» = {format_hex(data)} — "
@@ -1304,82 +1082,30 @@ class FillWindow(tk.Toplevel):
         self.preview_text.config(state="disabled")
 
     def _persist(self) -> None:
-        """Сразу сохранить индивидуальные поля пакета в базу."""
         self.app.conn.execute(
             "UPDATE packages SET fields = ? WHERE id = ?",
             (json.dumps(self.fields, ensure_ascii=False), self.package_id),
         )
         self.app.conn.commit()
 
+    def _move(self, delta: int) -> None:
+        selection = self.tree.selection()
+        if not selection:
+            messagebox.showinfo("Поле", "Выберите поле для перемещения.")
+            return
+        index = int(selection[0])
+        if not move_item(self.fields, index, delta):
+            return
+        self._persist()
+        self._render_tree()
+        self._update_preview()
+        self.tree.selection_set(str(index + delta))
+        self._on_select()
+        self.status_var.set("Порядок полей изменён")
+
     def _close(self) -> None:
         self.app.refresh(select_id=self.package_id)
         self.destroy()
-
-    def _add_field(self) -> None:
-        PackageFieldWindow(self, "Новое поле пакета", on_save=self._do_add)
-
-    def _do_add(self, name: str, size: int) -> bool:
-        self.fields.append(
-            {"name": name, "size": size, "value": zero_value(size)}
-        )
-        self._persist()
-        self._render_tree()
-        self._update_preview()
-        self.status_var.set(f"Добавлено поле «{name}» — {size} Б")
-        return True
-
-    def _remove_field(self) -> None:
-        selection = self.tree.selection()
-        if not selection:
-            messagebox.showinfo("Поле", "Выберите поле для удаления.")
-            return
-        index = int(selection[0])
-        field = self.fields.pop(index)
-        self._persist()
-        self._render_tree()
-        self._update_preview()
-        self.selected_var.set("Поле не выбрано")
-        self.value_var.set("")
-        self.status_var.set(f"Поле «{field['name']}» удалено")
-        if self.fields:
-            self.tree.selection_set(self.tree.get_children()[min(index, len(self.fields) - 1)])
-            self._on_select()
-
-    def _resize_field(self) -> None:
-        selection = self.tree.selection()
-        if not selection:
-            messagebox.showinfo("Поле", "Выберите поле для изменения размера.")
-            return
-        index = int(selection[0])
-        field = self.fields[index]
-        PackageFieldWindow(
-            self,
-            f"Размер поля «{field['name']}»",
-            name=field["name"],
-            size=field["size"],
-            on_save=self._do_resize(index),
-        )
-
-    def _do_resize(self, index: int):
-        def save(name: str, size: int) -> bool:
-            field = self.fields[index]
-            try:
-                data = bytes.fromhex(field["value"])
-            except ValueError:
-                data = b""
-            data = data[:size].ljust(size, b"\x00")
-            field["name"] = name
-            field["size"] = size
-            field["value"] = data.hex().upper()
-            self._persist()
-            self._render_tree()
-            self._update_preview()
-            self.tree.selection_set(str(index))
-            self._on_select()
-            self.status_var.set(f"Поле «{name}»: размер изменён на {size} Б")
-            return True
-
-        return save
 
     def _build(self) -> None:
         if not self.fields:
@@ -1424,76 +1150,6 @@ class FillWindow(tk.Toplevel):
             f"({format_size(len(blob))}) и поставлен в очередь"
         )
         self.destroy()
-
-
-class PackageFieldWindow(tk.Toplevel):
-    """Добавление поля или изменение его размера у конкретного пакета."""
-
-    def __init__(
-        self,
-        owner,
-        title: str,
-        name: str = "",
-        size: int = 4,
-        on_save=None,
-    ) -> None:
-        super().__init__(owner)
-        self.title(title)
-        self.geometry("420x240")
-        self.transient(owner)
-        self.grab_set()
-        self.on_save = on_save
-
-        form = ttk.Frame(self, padding=10)
-        form.pack(fill="both", expand=True)
-
-        self.name_var = tk.StringVar(value=name)
-        self.size_var = tk.StringVar(value=str(size))
-
-        for title, variable in (
-            ("Имя поля:", self.name_var),
-            ("Размер, байт:", self.size_var),
-        ):
-            row = ttk.Frame(form)
-            row.pack(fill="x", pady=4)
-            ttk.Label(row, text=title, width=14, anchor="w").pack(side="left")
-            ttk.Entry(row, textvariable=variable).pack(
-                side="left", fill="x", expand=True
-            )
-
-        ttk.Label(
-            form,
-            text=f"Размер — от 1 до {MAX_FIELD_SIZE} байт.",
-            foreground="#666666",
-        ).pack(fill="x", pady=(6, 0))
-
-        buttons = ttk.Frame(form)
-        buttons.pack(fill="x", pady=(10, 0))
-        ttk.Button(buttons, text="Сохранить", command=self._save).pack(side="left")
-        ttk.Button(buttons, text="Отмена", command=self.destroy).pack(
-            side="left", padx=6
-        )
-
-    def _save(self) -> None:
-        name = self.name_var.get().strip()
-        if not name:
-            messagebox.showwarning("Поле", "Укажите имя поля.")
-            return
-        try:
-            size = int(self.size_var.get().strip())
-        except ValueError:
-            messagebox.showwarning("Поле", "Размер поля должен быть числом.")
-            return
-        if not 1 <= size <= MAX_FIELD_SIZE:
-            messagebox.showwarning(
-                "Поле", f"Размер — от 1 до {MAX_FIELD_SIZE} байт."
-            )
-            return
-        if self.on_save is not None:
-            if self.on_save(name, size):
-                self.destroy()
-        else:
-            self.destroy()
 
 
 def main() -> None:
