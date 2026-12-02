@@ -95,6 +95,20 @@ def hex_to_bytes(text: str, size: int) -> bytes:
     return data.ljust(size, b"\x00")
 
 
+def hex_sequence_to_bytes(text: str) -> bytes:
+    """Разобрать hex-последовательность байтов (без дополнения до размера)."""
+    cleaned = "".join(text.split())
+    if not cleaned:
+        raise ValueError("последовательность байтов пуста")
+    if len(cleaned) % 2:
+        raise ValueError("нечётное число hex-цифр")
+    try:
+        data = bytes.fromhex(cleaned)
+    except ValueError as exc:
+        raise ValueError(f"не hex: {exc}") from exc
+    return data
+
+
 def format_hex(data: bytes) -> str:
     return " ".join(f"{byte:02X}" for byte in data)
 
@@ -752,15 +766,32 @@ class NewPackageWindow(tk.Toplevel):
         add_row.pack(fill="x", pady=(0, 4))
         self.field_name_var = tk.StringVar()
         self.field_size_var = tk.StringVar(value="4")
+        self.field_value_var = tk.StringVar()
+        self.mode_var = tk.StringVar(value="размер (байт)")
         ttk.Label(add_row, text="Имя:").pack(side="left")
         ttk.Entry(add_row, textvariable=self.field_name_var, width=16).pack(
             side="left", padx=4
         )
-        ttk.Label(add_row, text="Байт:").pack(side="left")
-        ttk.Entry(add_row, textvariable=self.field_size_var, width=6).pack(
+        ttk.Label(add_row, text="Тип:").pack(side="left")
+        ttk.Combobox(
+            add_row,
+            textvariable=self.mode_var,
+            state="readonly",
+            width=24,
+            values=["размер (байт)", "последовательность байтов (hex)"],
+        ).pack(side="left", padx=4)
+
+        size_row = ttk.Frame(fields_frame)
+        size_row.pack(fill="x", pady=(0, 4))
+        ttk.Label(size_row, text="Байт:").pack(side="left")
+        ttk.Entry(size_row, textvariable=self.field_size_var, width=8).pack(
             side="left", padx=4
         )
-        ttk.Button(add_row, text="Добавить", command=self._add_field).pack(
+        ttk.Label(size_row, text="Hex:").pack(side="left")
+        ttk.Entry(size_row, textvariable=self.field_value_var, width=20).pack(
+            side="left", padx=4
+        )
+        ttk.Button(size_row, text="Добавить", command=self._add_field).pack(
             side="left", padx=(6, 0)
         )
 
@@ -793,7 +824,8 @@ class NewPackageWindow(tk.Toplevel):
         )
         ttk.Label(
             buttons,
-            text="значения задаются в «Заполнить…»",
+            text="поле — размер в байтах или hex-последовательность · "
+            "значения — в «Заполнить…»",
             foreground="#666666",
         ).pack(side="right")
 
@@ -814,21 +846,38 @@ class NewPackageWindow(tk.Toplevel):
         if any(field["name"] == name for field in self.fields):
             messagebox.showwarning("Поле", f"Поле «{name}» уже добавлено.")
             return
-        try:
-            size = int(self.field_size_var.get().strip())
-        except ValueError:
-            messagebox.showwarning("Поле", "Размер поля должен быть числом.")
-            return
-        if not 1 <= size <= MAX_FIELD_SIZE:
-            messagebox.showwarning(
-                "Поле", f"Размер поля — от 1 до {MAX_FIELD_SIZE} байт."
-            )
-            return
-        self.fields.append(
-            {"name": name, "size": size, "value": zero_value(size)}
-        )
+
+        mode = self.mode_var.get()
+        if mode.startswith("размер"):
+            try:
+                size = int(self.field_size_var.get().strip())
+            except ValueError:
+                messagebox.showwarning("Поле", "Размер поля должен быть числом.")
+                return
+            if not 1 <= size <= MAX_FIELD_SIZE:
+                messagebox.showwarning(
+                    "Поле", f"Размер поля — от 1 до {MAX_FIELD_SIZE} байт."
+                )
+                return
+            value = zero_value(size)
+        else:
+            try:
+                data = hex_sequence_to_bytes(self.field_value_var.get())
+            except ValueError as exc:
+                messagebox.showwarning("Поле", str(exc))
+                return
+            if len(data) > MAX_FIELD_SIZE:
+                messagebox.showwarning(
+                    "Поле", f"Последовательность длиннее {MAX_FIELD_SIZE} байт."
+                )
+                return
+            size = len(data)
+            value = data.hex().upper()
+
+        self.fields.append({"name": name, "size": size, "value": value})
         self._render()
         self.field_name_var.set("")
+        self.field_value_var.set("")
 
     def _remove_field(self) -> None:
         selection = self.tree.selection()
