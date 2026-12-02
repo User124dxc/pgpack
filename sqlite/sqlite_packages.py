@@ -119,11 +119,8 @@ class App(tk.Frame):
     # ------------------------------------------------------------- виджеты
 
     def _build(self) -> None:
-        self.columnconfigure(1, weight=1)
-        self.rowconfigure(1, weight=1)
-
         bar = ttk.Frame(self, padding=(8, 8, 8, 4))
-        bar.grid(row=0, column=0, columnspan=2, sticky="ew")
+        bar.pack(side="top", fill="x")
         ttk.Button(bar, text="Обновить", command=self.refresh).pack(side="left")
         ttk.Button(bar, text="Добавить демо-пакет", command=self.add_demo).pack(
             side="left", padx=6
@@ -132,10 +129,16 @@ class App(tk.Frame):
         self.count_label.pack(side="left", padx=10)
         ttk.Button(bar, text="Закрыть", command=self.on_close).pack(side="right")
 
-        left = ttk.LabelFrame(self, text="Пакеты", padding=6)
-        left.grid(row=1, column=0, sticky="nsew", padx=(8, 4), pady=4)
-        left.rowconfigure(0, weight=1)
-        left.columnconfigure(0, weight=1)
+        self.status_var = tk.StringVar(value="Готово")
+        ttk.Label(
+            self, textvariable=self.status_var, anchor="w", padding=(8, 2)
+        ).pack(side="bottom", fill="x")
+
+        body = ttk.Frame(self)
+        body.pack(side="top", fill="both", expand=True)
+
+        left = ttk.LabelFrame(body, text="Пакеты", padding=6)
+        left.pack(side="left", fill="y", padx=(8, 4), pady=4)
 
         columns = ("id", "name", "version", "size", "created")
         self.tree = ttk.Treeview(
@@ -151,21 +154,17 @@ class App(tk.Frame):
         for key, (title, width) in headings.items():
             self.tree.heading(key, text=title)
             self.tree.column(key, width=width, anchor="w")
-        self.tree.grid(row=0, column=0, sticky="nsew")
+        self.tree.pack(side="left", fill="both", expand=True)
         scroll = ttk.Scrollbar(left, orient="vertical", command=self.tree.yview)
-        scroll.grid(row=0, column=1, sticky="ns")
+        scroll.pack(side="right", fill="y")
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
 
-        right = ttk.Frame(self, padding=(4, 4, 8, 4))
-        right.grid(row=1, column=1, sticky="nsew", pady=4)
-        right.columnconfigure(0, weight=1)
-        right.rowconfigure(1, weight=2)
-        right.rowconfigure(2, weight=1)
+        right = ttk.Frame(body, padding=(4, 4, 8, 4))
+        right.pack(side="left", fill="both", expand=True, pady=4)
 
         info = ttk.LabelFrame(right, text="Информация о пакете", padding=8)
-        info.grid(row=0, column=0, sticky="ew")
-        info.columnconfigure(1, weight=1)
+        info.pack(side="top", fill="x")
 
         self.fields: dict[str, ttk.Label] = {}
         rows = [
@@ -178,32 +177,27 @@ class App(tk.Frame):
             ("files", "Файлов:"),
             ("compressed", "Сжатие:"),
         ]
-        for row, (key, title) in enumerate(rows):
-            ttk.Label(info, text=title).grid(
-                row=row, column=0, sticky="nw", padx=(0, 10), pady=1
-            )
-            value = ttk.Label(info, text="—", wraplength=500, justify="left")
-            value.grid(row=row, column=1, sticky="w", pady=1)
+        for key, title in rows:
+            row = ttk.Frame(info)
+            row.pack(side="top", fill="x", pady=1)
+            ttk.Label(row, text=title, width=20, anchor="w").pack(side="left")
+            value = ttk.Label(row, text="—", wraplength=500, justify="left")
+            value.pack(side="left", fill="x", expand=True)
             self.fields[key] = value
 
         sha_row = ttk.Frame(info)
-        sha_row.grid(row=len(rows), column=1, sticky="ew", pady=1)
-        sha_row.columnconfigure(0, weight=1)
+        sha_row.pack(side="top", fill="x", pady=1)
+        ttk.Label(sha_row, text="SHA-256:", width=20, anchor="w").pack(side="left")
         self.sha_var = tk.StringVar(value="—")
-        ttk.Entry(sha_row, textvariable=self.sha_var, state="readonly").grid(
-            row=0, column=0, sticky="ew"
+        ttk.Entry(sha_row, textvariable=self.sha_var, state="readonly").pack(
+            side="left", fill="x", expand=True
         )
         ttk.Button(
             sha_row, text="Копировать", width=12, command=self._copy_sha
-        ).grid(row=0, column=1, padx=(6, 0))
-        ttk.Label(info, text="SHA-256:").grid(
-            row=len(rows), column=0, sticky="nw", padx=(0, 10), pady=1
-        )
+        ).pack(side="left", padx=(6, 0))
 
         files_frame = ttk.LabelFrame(right, text="Файлы в пакете", padding=6)
-        files_frame.grid(row=1, column=0, sticky="nsew", pady=(6, 0))
-        files_frame.columnconfigure(0, weight=1)
-        files_frame.rowconfigure(0, weight=1)
+        files_frame.pack(side="top", fill="both", expand=True, pady=(6, 0))
         self.entries_tree = ttk.Treeview(
             files_frame, columns=("path", "size", "crc"), show="headings"
         )
@@ -213,32 +207,25 @@ class App(tk.Frame):
         self.entries_tree.column("path", width=420, anchor="w")
         self.entries_tree.column("size", width=90, anchor="e")
         self.entries_tree.column("crc", width=90, anchor="w")
-        self.entries_tree.grid(row=0, column=0, sticky="nsew")
+        self.entries_tree.pack(side="left", fill="both", expand=True)
         entries_scroll = ttk.Scrollbar(
             files_frame, orient="vertical", command=self.entries_tree.yview
         )
-        entries_scroll.grid(row=0, column=1, sticky="ns")
+        entries_scroll.pack(side="right", fill="y")
         self.entries_tree.configure(yscrollcommand=entries_scroll.set)
 
         meta_frame = ttk.LabelFrame(right, text="Метаданные", padding=6)
-        meta_frame.grid(row=2, column=0, sticky="nsew", pady=(6, 0))
-        meta_frame.columnconfigure(0, weight=1)
-        meta_frame.rowconfigure(0, weight=1)
+        meta_frame.pack(side="top", fill="x", pady=(6, 0))
         self.meta_text = tk.Text(
             meta_frame, height=5, wrap="word", font=("Consolas", 9)
         )
-        self.meta_text.grid(row=0, column=0, sticky="nsew")
+        self.meta_text.pack(side="left", fill="both", expand=True)
         meta_scroll = ttk.Scrollbar(
             meta_frame, orient="vertical", command=self.meta_text.yview
         )
-        meta_scroll.grid(row=0, column=1, sticky="ns")
+        meta_scroll.pack(side="right", fill="y")
         self.meta_text.configure(yscrollcommand=meta_scroll.set)
         self.meta_text.config(state="disabled")
-
-        self.status_var = tk.StringVar(value="Готово")
-        ttk.Label(
-            self, textvariable=self.status_var, anchor="w", padding=(8, 2)
-        ).grid(row=2, column=0, columnspan=2, sticky="ew")
 
     # ------------------------------------------------------------- данные
 
