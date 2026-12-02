@@ -9,3 +9,4 @@ env/
 .tmp/
 *.pgpk
 *.log
+*.db

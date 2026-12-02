@@ -62,14 +62,8 @@ from tkinter import filedialog, messagebox, ttk
 
 try:
     import asyncpg
-except ImportError as exc:  # pragma: no cover
-    _root = tk.Tk()
-    _root.withdraw()
-    messagebox.showerror(
-        "Не найден asyncpg",
-        "Установите драйвер командой:\n\n    pip install asyncpg",
-    )
-    raise SystemExit(1) from exc
+except ImportError:  # драйвер нужен только для PostgreSQL, формат PGPK — нет
+    asyncpg = None  # type: ignore[assignment]
 
 APP_TITLE = "PGPK — бинарные пакеты в PostgreSQL"
 
@@ -442,6 +436,8 @@ def docker_stop_postgres() -> str:
 
 async def wait_for_postgres(dsn: str, timeout: float = 120.0) -> None:
     """Дождаться, пока PostgreSQL примет соединение."""
+    if asyncpg is None:
+        raise DockerError("Не установлен asyncpg: pip install asyncpg")
     deadline = time.monotonic() + timeout
     last_error: Exception | None = None
     while time.monotonic() < deadline:
@@ -571,6 +567,9 @@ async def describe_package(pool: "asyncpg.Pool", package_id: int) -> dict:
         "sha256": pkg.sha256,
         "size": len(blob),
         "meta": pkg.meta,
+        "created_at": datetime.fromtimestamp(pkg.created_at),
+        "compressed": pkg.compressed,
+        "total_size": pkg.total_size(),
         "entries": [
             {"path": entry.path, "size": entry.size, "crc32": entry.crc32}
             for entry in pkg.entries
@@ -643,6 +642,10 @@ class DbWorker:
         return asyncio.run_coroutine_threadsafe(coro, self.loop)
 
     async def connect(self, dsn: str) -> None:
+        if asyncpg is None:
+            raise RuntimeError(
+                "Не установлен asyncpg. Установите драйвер: pip install asyncpg"
+            )
         await self.disconnect()
         self.pool = await asyncpg.create_pool(
             dsn, min_size=1, max_size=4, command_timeout=300, timeout=20
@@ -848,7 +851,7 @@ class App(tk.Tk):
         bar = ttk.Frame(tab)
         bar.grid(row=0, column=0, sticky="ew", pady=(0, 4))
         ttk.Button(bar, text="Обновить", command=self._db_refresh).pack(side="left")
-        ttk.Button(bar, text="Содержимое", command=self._db_contents).pack(
+        ttk.Button(bar, text="Информация…", command=self._db_info).pack(
             side="left", padx=6
         )
         ttk.Button(bar, text="Извлечь…", command=self._db_extract).pack(side="left")
@@ -887,7 +890,7 @@ class App(tk.Tk):
         sb = ttk.Scrollbar(wrap, orient="vertical", command=self.db_tree.yview)
         sb.grid(row=0, column=1, sticky="ns")
         self.db_tree.configure(yscrollcommand=sb.set)
-        self.db_tree.bind("<Double-1>", lambda _event: self._db_contents())
+        self.db_tree.bind("<Double-1>", lambda _event: self._db_info())
 
     def _build_tab_log(self) -> None:
         tab = ttk.Frame(self.notebook, padding=8)
@@ -1138,68 +1141,14 @@ class App(tk.Tk):
             return None
         return selection[0]
 
-    def _db_contents(self) -> None:
+    def _db_info(self) -> None:
+        """Открыть отдельное окно с информацией о пакетах."""
         if not self._require_pool():
             return
         pid = self._selected_pid()
         if pid is None:
             return
-        self._submit(
-            describe_package(self.db.pool, int(pid)),
-            on_success=self._show_contents_dialog,
-        )
-
-    def _show_contents_dialog(self, info: dict) -> None:
-        dialog = tk.Toplevel(self)
-        dialog.title(f"{info['name']} {info['version']} — содержимое")
-        dialog.geometry("820x560")
-        dialog.transient(self)
-
-        head = ttk.Frame(dialog, padding=8)
-        head.pack(fill="x")
-        ttk.Label(
-            head,
-            text=f"Файлов: {len(info['entries'])} · "
-            f"размер пакета: {format_size(info['size'])}",
-        ).pack(side="left")
-        ttk.Label(head, text=f"SHA-256: {info['sha256'][:28]}…").pack(side="right")
-
-        wrap = ttk.Frame(dialog, padding=(8, 0))
-        wrap.pack(fill="both", expand=True)
-        wrap.columnconfigure(0, weight=1)
-        wrap.rowconfigure(0, weight=1)
-        tree = ttk.Treeview(wrap, columns=("path", "size", "crc"), show="headings")
-        tree.heading("path", text="Путь в пакете")
-        tree.heading("size", text="Размер")
-        tree.heading("crc", text="CRC32")
-        tree.column("path", width=520, anchor="w")
-        tree.column("size", width=110, anchor="e")
-        tree.column("crc", width=110, anchor="w")
-        tree.grid(row=0, column=0, sticky="nsew")
-        scroll = ttk.Scrollbar(wrap, orient="vertical", command=tree.yview)
-        scroll.grid(row=0, column=1, sticky="ns")
-        tree.configure(yscrollcommand=scroll.set)
-        for entry in info["entries"]:
-            tree.insert(
-                "",
-                "end",
-                values=(
-                    entry["path"],
-                    format_size(entry["size"]),
-                    f"{entry['crc32']:08x}",
-                ),
-            )
-
-        ttk.Label(dialog, text="Метаданные:", padding=(8, 6, 8, 0)).pack(anchor="w")
-        meta_text = tk.Text(dialog, height=6, wrap="word", font=("Consolas", 10))
-        meta_text.pack(fill="x", padx=8, pady=(0, 8))
-        meta_text.insert(
-            "1.0", json.dumps(info["meta"], ensure_ascii=False, indent=2)
-        )
-        meta_text.config(state="disabled")
-
-        ttk.Button(dialog, text="Закрыть", command=dialog.destroy).pack(pady=(0, 8))
-        dialog.grab_set()
+        PackageInfoWindow(self, int(pid))
 
     def _db_extract(self) -> None:
         if not self._require_pool():
@@ -1372,6 +1321,353 @@ class App(tk.Tk):
             self.db.close()
         finally:
             self.destroy()
+
+
+class PackageInfoWindow(tk.Toplevel):
+    """Отдельная форма: список пакетов слева, подробная информация справа."""
+
+    def __init__(self, app: "App", package_id: int | None = None) -> None:
+        super().__init__(app)
+        self.app = app
+        self.title("Информация о пакетах")
+        self.geometry("1020x700")
+        self.minsize(820, 540)
+        self.transient(app)
+
+        self._events: "queue.Queue[tuple[str, object]]" = queue.Queue()
+        self._busy = False
+        self._pending_pid: int | None = None
+        self._loading_pid: int | None = None
+        self._shown_pid: int | None = None
+        self._suppress_select = False
+        self._rows: dict[str, dict] = {}
+
+        self._build()
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
+        self.after(50, self._poll)
+        self.refresh(package_id)
+
+    # ------------------------------------------------------------- виджеты
+
+    def _build(self) -> None:
+        self.columnconfigure(1, weight=1)
+        self.rowconfigure(1, weight=1)
+
+        bar = ttk.Frame(self, padding=(8, 8, 8, 4))
+        bar.grid(row=0, column=0, columnspan=2, sticky="ew")
+        ttk.Button(bar, text="Обновить", command=self.refresh).pack(side="left")
+        self.count_label = ttk.Label(bar, text="")
+        self.count_label.pack(side="left", padx=10)
+        ttk.Button(bar, text="Закрыть", command=self.destroy).pack(side="right")
+
+        left = ttk.LabelFrame(self, text="Пакеты", padding=6)
+        left.grid(row=1, column=0, sticky="nsew", padx=(8, 4), pady=4)
+        left.rowconfigure(0, weight=1)
+        left.columnconfigure(0, weight=1)
+
+        columns = ("id", "name", "version", "size", "created")
+        self.tree = ttk.Treeview(
+            left, columns=columns, show="headings", selectmode="browse"
+        )
+        headings = {
+            "id": ("ID", 55),
+            "name": ("Имя", 150),
+            "version": ("Версия", 80),
+            "size": ("Размер", 85),
+            "created": ("Создан", 130),
+        }
+        for key, (title, width) in headings.items():
+            self.tree.heading(key, text=title)
+            self.tree.column(key, width=width, anchor="w")
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(left, orient="vertical", command=self.tree.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        self.tree.configure(yscrollcommand=scroll.set)
+        self.tree.bind("<<TreeviewSelect>>", self._on_select)
+
+        right = ttk.Frame(self, padding=(4, 4, 8, 4))
+        right.grid(row=1, column=1, sticky="nsew", pady=4)
+        right.columnconfigure(0, weight=1)
+        right.rowconfigure(1, weight=2)
+        right.rowconfigure(2, weight=1)
+
+        info = ttk.LabelFrame(right, text="Информация о пакете", padding=8)
+        info.grid(row=0, column=0, sticky="ew")
+        info.columnconfigure(1, weight=1)
+
+        self.fields: dict[str, ttk.Label] = {}
+        rows = [
+            ("name", "Имя:"),
+            ("version", "Версия:"),
+            ("id", "ID:"),
+            ("created", "Создан:"),
+            ("size", "Размер пакета:"),
+            ("total", "Суммарный размер:"),
+            ("files", "Файлов:"),
+            ("compressed", "Сжатие:"),
+        ]
+        for row, (key, title) in enumerate(rows):
+            ttk.Label(info, text=title).grid(
+                row=row, column=0, sticky="nw", padx=(0, 10), pady=1
+            )
+            value = ttk.Label(info, text="—", wraplength=520, justify="left")
+            value.grid(row=row, column=1, sticky="w", pady=1)
+            self.fields[key] = value
+
+        sha_row = ttk.Frame(info)
+        sha_row.grid(row=len(rows), column=1, sticky="ew", pady=1)
+        sha_row.columnconfigure(0, weight=1)
+        self.sha_var = tk.StringVar(value="—")
+        ttk.Entry(sha_row, textvariable=self.sha_var, state="readonly").grid(
+            row=0, column=0, sticky="ew"
+        )
+        ttk.Button(
+            sha_row, text="Копировать", width=12, command=self._copy_sha
+        ).grid(row=0, column=1, padx=(6, 0))
+        ttk.Label(info, text="SHA-256:").grid(
+            row=len(rows), column=0, sticky="nw", padx=(0, 10), pady=1
+        )
+
+        files_frame = ttk.LabelFrame(right, text="Файлы в пакете", padding=6)
+        files_frame.grid(row=1, column=0, sticky="nsew", pady=(6, 0))
+        files_frame.columnconfigure(0, weight=1)
+        files_frame.rowconfigure(0, weight=1)
+        self.entries_tree = ttk.Treeview(
+            files_frame, columns=("path", "size", "crc"), show="headings"
+        )
+        self.entries_tree.heading("path", text="Путь в пакете")
+        self.entries_tree.heading("size", text="Размер")
+        self.entries_tree.heading("crc", text="CRC32")
+        self.entries_tree.column("path", width=430, anchor="w")
+        self.entries_tree.column("size", width=100, anchor="e")
+        self.entries_tree.column("crc", width=100, anchor="w")
+        self.entries_tree.grid(row=0, column=0, sticky="nsew")
+        entries_scroll = ttk.Scrollbar(
+            files_frame, orient="vertical", command=self.entries_tree.yview
+        )
+        entries_scroll.grid(row=0, column=1, sticky="ns")
+        self.entries_tree.configure(yscrollcommand=entries_scroll.set)
+
+        meta_frame = ttk.LabelFrame(right, text="Метаданные", padding=6)
+        meta_frame.grid(row=2, column=0, sticky="nsew", pady=(6, 0))
+        meta_frame.columnconfigure(0, weight=1)
+        meta_frame.rowconfigure(0, weight=1)
+        self.meta_text = tk.Text(
+            meta_frame, height=5, wrap="word", font=("Consolas", 9)
+        )
+        self.meta_text.grid(row=0, column=0, sticky="nsew")
+        meta_scroll = ttk.Scrollbar(
+            meta_frame, orient="vertical", command=self.meta_text.yview
+        )
+        meta_scroll.grid(row=0, column=1, sticky="ns")
+        self.meta_text.configure(yscrollcommand=meta_scroll.set)
+        self.meta_text.config(state="disabled")
+
+        self.status_var = tk.StringVar(value="Готово")
+        ttk.Label(
+            self, textvariable=self.status_var, anchor="w", padding=(8, 2)
+        ).grid(row=2, column=0, columnspan=2, sticky="ew")
+
+    # ------------------------------------------------------------- данные
+
+    def refresh(self, package_id: int | None = None) -> None:
+        pool = self.app.db.pool
+        if pool is None:
+            self._set_status("Нет соединения с PostgreSQL")
+            return
+        if self._busy:
+            self.after(100, lambda: self.refresh(package_id))
+            return
+        self._set_status("Загружаю список пакетов…")
+        self._submit(list_packages(pool), lambda rows: self._fill_list(rows, package_id))
+
+    def _fill_list(self, rows: list[dict], want_pid: int | None) -> None:
+        self._suppress_select = True
+        self.tree.delete(*self.tree.get_children())
+        self._rows.clear()
+        for row in rows:
+            pid = str(row["id"])
+            self._rows[pid] = row
+            created = row["created_at"]
+            created_text = (
+                created.strftime("%Y-%m-%d %H:%M")
+                if isinstance(created, datetime)
+                else str(created)
+            )
+            self.tree.insert(
+                "",
+                "end",
+                iid=pid,
+                values=(
+                    pid,
+                    row["name"],
+                    row["version"],
+                    format_size(row["size_bytes"]),
+                    created_text,
+                ),
+            )
+        self._suppress_select = False
+        self.count_label.config(text=f"Пакетов: {len(rows)}")
+
+        if not rows:
+            self._clear_details()
+            self._set_status("В базе пока нет пакетов")
+            return
+
+        if want_pid is not None and str(want_pid) in self._rows:
+            target = str(want_pid)
+        elif self._shown_pid is not None and str(self._shown_pid) in self._rows:
+            target = str(self._shown_pid)
+        else:
+            target = rows[0]["id"]
+        self._suppress_select = True
+        self.tree.selection_set(str(target))
+        self.tree.focus(str(target))
+        self._suppress_select = False
+        self._load_details(int(target))
+
+    def _on_select(self, _event=None) -> None:
+        if self._suppress_select:
+            return
+        selection = self.tree.selection()
+        if not selection:
+            return
+        pid = int(selection[0])
+        if pid == self._shown_pid or pid == self._loading_pid:
+            return
+        self._load_details(pid)
+
+    def _load_details(self, pid: int) -> None:
+        pool = self.app.db.pool
+        if pool is None:
+            self._set_status("Нет соединения с PostgreSQL")
+            return
+        if self._busy:
+            self._pending_pid = pid
+            return
+        self._loading_pid = pid
+        self._set_status(f"Загружаю пакет id={pid}…")
+        self._submit(
+            describe_package(pool, pid),
+            lambda info: self._show_details(pid, info),
+        )
+
+    def _show_details(self, pid: int, info: dict) -> None:
+        self._loading_pid = None
+        self._shown_pid = pid
+
+        created = info.get("created_at")
+        created_text = (
+            created.strftime("%Y-%m-%d %H:%M:%S")
+            if isinstance(created, datetime)
+            else "—"
+        )
+        self.fields["name"].config(text=info["name"])
+        self.fields["version"].config(text=info["version"])
+        self.fields["id"].config(text=str(pid))
+        self.fields["created"].config(text=created_text)
+        self.fields["size"].config(text=format_size(info["size"]))
+        self.fields["total"].config(text=format_size(info.get("total_size", 0)))
+        self.fields["files"].config(text=str(len(info["entries"])))
+        self.fields["compressed"].config(
+            text="zlib" if info.get("compressed") else "нет"
+        )
+        self.sha_var.set(info["sha256"])
+
+        self.entries_tree.delete(*self.entries_tree.get_children())
+        for entry in info["entries"]:
+            self.entries_tree.insert(
+                "",
+                "end",
+                values=(
+                    entry["path"],
+                    format_size(entry["size"]),
+                    f"{entry['crc32']:08x}",
+                ),
+            )
+
+        self.meta_text.config(state="normal")
+        self.meta_text.delete("1.0", "end")
+        self.meta_text.insert(
+            "1.0", json.dumps(info["meta"], ensure_ascii=False, indent=2)
+        )
+        self.meta_text.config(state="disabled")
+
+        self._set_status(
+            f"«{info['name']}» {info['version']}: файлов {len(info['entries'])}, "
+            f"{format_size(info['size'])}"
+        )
+
+    def _clear_details(self) -> None:
+        self._shown_pid = None
+        for label in self.fields.values():
+            label.config(text="—")
+        self.sha_var.set("—")
+        self.entries_tree.delete(*self.entries_tree.get_children())
+        self.meta_text.config(state="normal")
+        self.meta_text.delete("1.0", "end")
+        self.meta_text.config(state="disabled")
+
+    # ------------------------------------------------------------- сервис
+
+    def _copy_sha(self) -> None:
+        sha = self.sha_var.get()
+        if not sha or sha == "—":
+            return
+        self.clipboard_clear()
+        self.clipboard_append(sha)
+        self._set_status("SHA-256 скопирован в буфер обмена")
+
+    def _set_status(self, text: str) -> None:
+        self.status_var.set(text)
+
+    def _submit(self, coro, callback) -> None:
+        if self._busy:
+            coro.close()
+            self._set_status("Дождитесь завершения текущей операции…")
+            return
+        self._busy = True
+        try:
+            future = self.app.db.submit(coro)
+        except Exception as exc:  # noqa: BLE001
+            self._busy = False
+            self._set_status(f"Ошибка: {exc}")
+            return
+
+        def done(f) -> None:
+            try:
+                result = f.result()
+            except Exception as exc:  # noqa: BLE001
+                self._events.put(("error", exc))
+            else:
+                self._events.put(("call", (callback, result)))
+
+        future.add_done_callback(done)
+
+    def _poll(self) -> None:
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        try:
+            while True:
+                kind, payload = self._events.get_nowait()
+                self._busy = False
+                if kind == "call":
+                    callback, result = payload
+                    callback(result)
+                else:
+                    self._set_status(f"Ошибка: {payload}")
+                if self._pending_pid is not None:
+                    pid, self._pending_pid = self._pending_pid, None
+                    self._load_details(pid)
+        except queue.Empty:
+            pass
+        try:
+            self.after(50, self._poll)
+        except tk.TclError:
+            pass
 
 
 def main() -> None:

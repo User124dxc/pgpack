@@ -22,6 +22,8 @@
 - **Защита от path traversal**: пакет не может записать файл вне целевого каталога.
 - **Управление пакетами**: содержимое, извлечение на диск, проверка, сохранение
   в `.pgpk`, удаление, замена по паре `(name, version)`.
+- **Окно «Информация о пакетах»**: отдельная форма со списком пакетов и
+  подробностями — метаданные, оглавление файлов, SHA-256 с копированием.
 
 ## Формат пакета PGPK v1
 
@@ -143,12 +145,16 @@ asyncio.run(main())
 - [`examples/simple_tkinter_db.py`](examples/simple_tkinter_db.py) — то же самое
   в окне Tkinter через синхронный psycopg 3: добавить заметку, удалить выбранную,
   обновить список.
+- [`examples/sqlite_packages.py`](examples/sqlite_packages.py) — форма просмотра
+  информации о пакетах на SQLite: без Docker и PostgreSQL, только стандартная
+  библиотека. При первом запуске создаёт `packages.db` и два демо-пакета.
 
 ```bash
 pip install -r requirements.txt
 python examples/check_connection.py
 python examples/simple_db.py
 python examples/simple_tkinter_db.py
+python examples/sqlite_packages.py
 ```
 
 ## Ограничения
