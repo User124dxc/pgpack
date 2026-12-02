@@ -1,15 +1,18 @@
-"""Форма пакетов в SQLite: шапка → заполнение → очередь → отправка.
+"""Форма пакетов в SQLite: шапка с полями → заполнение hex-значениями → очередь.
 
-Жизненный цикл пакета:
-  1. «Новый пакет…» — создаётся шапка: имя, версия, автор, описание.
-     В базе появляется запись со статусом draft (data пока пустая).
-  2. «Заполнить…» — отдельное окно: выбираете файлы, они собираются
-     в бинарный пакет PGPK и записываются в ту же строку.
-     Статус меняется на queued — пакет встаёт в очередь отправки.
-  3. «Отправить» / «Отправить все» в панели очереди — статус sent.
+Как устроено:
+  1. «Новый пакет…» — задаёте имя, версию, автора, описание и СПИСОК ПОЛЕЙ.
+     У каждого поля есть имя, размер в байтах и значение в hex.
+     Поля сохраняются в базе вместе с шапкой (статус draft).
+  2. «Заполнить…» — отдельное окно-редактор: показывает поля с их смещениями
+     и размерами, значения редактируются как в бинарном редакторе (hex-пары).
+     Внизу — hex-дамп итогового бинарного пакета.
+  3. «Собрать и поставить в очередь» — значения дополняются нулями до размера
+     поля, собирается бинарный пакет PGPK, статус меняется на queued.
+  4. «Отправить» / «Отправить все» в панели очереди — статус sent.
 
 Внешние библиотеки не нужны: sqlite3 и tkinter входят в Python.
-Пакеты — формат PGPK из pgpack.py (тот же, что в PostgreSQL-версии).
+Пакеты — формат PGPK из pgpack.py.
 
 Запуск:
     python sqlite/sqlite_packages.py
@@ -21,7 +24,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import messagebox, ttk
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -42,6 +45,7 @@ CREATE TABLE IF NOT EXISTS packages (
     version       TEXT    NOT NULL,
     author        TEXT    NOT NULL DEFAULT '',
     description   TEXT    NOT NULL DEFAULT '',
+    fields        TEXT    NOT NULL DEFAULT '[]',
     status        TEXT    NOT NULL DEFAULT 'draft',
     size_bytes    INTEGER NOT NULL DEFAULT 0,
     sha256        TEXT    NOT NULL DEFAULT '',
@@ -54,10 +58,10 @@ CREATE TABLE IF NOT EXISTS packages (
 )
 """
 
-# колонки, которых нет в старых базах — добавляются при запуске
 EXTRA_COLUMNS = {
     "author": "TEXT NOT NULL DEFAULT ''",
     "description": "TEXT NOT NULL DEFAULT ''",
+    "fields": "TEXT NOT NULL DEFAULT '[]'",
     "status": "TEXT NOT NULL DEFAULT 'draft'",
     "entries_count": "INTEGER NOT NULL DEFAULT 0",
     "queued_at": "TEXT",
@@ -65,8 +69,79 @@ EXTRA_COLUMNS = {
 }
 
 
+# --------------------------------------------------------------------------
+# hex-помощники
+# --------------------------------------------------------------------------
+
+
 def timestamp() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def hex_to_bytes(text: str, size: int) -> bytes:
+    """Разобрать hex-строку и дополнить нулями до size байт."""
+    cleaned = "".join(text.split())
+    if not cleaned:
+        return bytes(size)
+    if len(cleaned) % 2:
+        raise ValueError("нечётное число hex-цифр")
+    try:
+        data = bytes.fromhex(cleaned)
+    except ValueError as exc:
+        raise ValueError(f"не hex: {exc}") from exc
+    if len(data) > size:
+        raise ValueError(
+            f"значение {len(data)} байт не влезает в поле {size} байт"
+        )
+    return data.ljust(size, b"\x00")
+
+
+def format_hex(data: bytes) -> str:
+    return " ".join(f"{byte:02X}" for byte in data)
+
+
+def hex_dump(data: bytes) -> str:
+    lines = []
+    for offset in range(0, len(data), 16):
+        chunk = data[offset:offset + 16]
+        hex_part = " ".join(f"{byte:02X}" for byte in chunk).ljust(47)
+        ascii_part = "".join(
+            chr(byte) if 32 <= byte < 127 else "." for byte in chunk
+        )
+        lines.append(f"{offset:08X}  {hex_part}  |{ascii_part}|")
+    return "\n".join(lines) or "(пусто)"
+
+
+def parse_fields(raw: str | None) -> list[dict]:
+    try:
+        fields = json.loads(raw or "[]")
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(fields, list):
+        return []
+    result = []
+    for item in fields:
+        if not isinstance(item, dict):
+            continue
+        try:
+            size = int(item.get("size", 0))
+        except (TypeError, ValueError):
+            continue
+        if size <= 0:
+            continue
+        result.append(
+            {
+                "name": str(item.get("name", "field")),
+                "size": size,
+                "value": str(item.get("value", "")),
+            }
+        )
+    return result
+
+
+# --------------------------------------------------------------------------
+# SQLite
+# --------------------------------------------------------------------------
 
 
 def connect_db() -> sqlite3.Connection:
@@ -83,7 +158,6 @@ def _migrate(conn: sqlite3.Connection) -> None:
     for name, ddl in EXTRA_COLUMNS.items():
         if name not in existing:
             conn.execute(f"ALTER TABLE packages ADD COLUMN {name} {ddl}")
-    # старые пакеты с данными считаем готовыми к отправке
     conn.execute(
         "UPDATE packages SET status = 'queued' "
         "WHERE status = 'draft' AND length(data) > 0"
@@ -97,9 +171,9 @@ def insert_package(conn: sqlite3.Connection, blob: bytes) -> int:
     created = timestamp()
     cursor = conn.execute(
         "INSERT OR REPLACE INTO packages "
-        "(name, version, author, description, status, size_bytes, sha256, "
-        " entries_count, created_at, queued_at, data) "
-        "VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)",
+        "(name, version, author, description, fields, status, size_bytes, "
+        " sha256, entries_count, created_at, queued_at, data) "
+        "VALUES (?, ?, ?, ?, '[]', 'queued', ?, ?, ?, ?, ?, ?)",
         (
             pkg.name,
             pkg.version,
@@ -118,27 +192,53 @@ def insert_package(conn: sqlite3.Connection, blob: bytes) -> int:
 
 
 def create_header(
-    conn: sqlite3.Connection, name: str, version: str, author: str, description: str
+    conn: sqlite3.Connection,
+    name: str,
+    version: str,
+    author: str,
+    description: str,
+    fields: list[dict],
 ) -> int:
-    """Создать шапку пакета: строка без данных, статус draft."""
+    """Создать шапку: имя, версия, описание и поля (имя, размер, hex-значение)."""
     cursor = conn.execute(
         "INSERT INTO packages "
-        "(name, version, author, description, status, size_bytes, sha256, "
-        " entries_count, created_at, data) "
-        "VALUES (?, ?, ?, ?, 'draft', 0, '', 0, ?, ?)",
-        (name, version, author, description, timestamp(), b""),
+        "(name, version, author, description, fields, status, size_bytes, "
+        " sha256, entries_count, created_at, data) "
+        "VALUES (?, ?, ?, ?, ?, 'draft', 0, '', 0, ?, ?)",
+        (
+            name,
+            version,
+            author,
+            description,
+            json.dumps(fields, ensure_ascii=False),
+            timestamp(),
+            b"",
+        ),
     )
     conn.commit()
     return int(cursor.lastrowid)
 
 
-def fill_package(conn: sqlite3.Connection, package_id: int, blob: bytes) -> None:
-    """Записать собранный пакет в шапку и поставить в очередь."""
+def fill_package(
+    conn: sqlite3.Connection,
+    package_id: int,
+    blob: bytes,
+    fields: list[dict],
+) -> None:
+    """Записать собранный пакет и заполненные поля, поставить в очередь."""
     pkg = parse_package(blob)
     conn.execute(
-        "UPDATE packages SET data = ?, size_bytes = ?, sha256 = ?, "
+        "UPDATE packages SET data = ?, fields = ?, size_bytes = ?, sha256 = ?, "
         "entries_count = ?, status = 'queued', queued_at = ? WHERE id = ?",
-        (blob, len(blob), pkg.sha256, len(pkg.entries), timestamp(), package_id),
+        (
+            blob,
+            json.dumps(fields, ensure_ascii=False),
+            len(blob),
+            pkg.sha256,
+            len(pkg.entries),
+            timestamp(),
+            package_id,
+        ),
     )
     conn.commit()
 
@@ -180,6 +280,11 @@ def seed_demo(conn: sqlite3.Connection) -> None:
     insert_package(conn, photos)
 
 
+# --------------------------------------------------------------------------
+# Главное окно
+# --------------------------------------------------------------------------
+
+
 class App(tk.Frame):
     """Форма пакетов как фрейм: окно (tk.Tk) создаётся снаружи."""
 
@@ -187,8 +292,8 @@ class App(tk.Frame):
         super().__init__(master)
         self.root = master
         master.title("Пакеты в SQLite")
-        master.geometry("1020x800")
-        master.minsize(880, 620)
+        master.geometry("1040x820")
+        master.minsize(900, 640)
         self.pack(fill="both", expand=True)
 
         self.conn = connect_db()
@@ -212,9 +317,6 @@ class App(tk.Frame):
         )
         self.fill_btn.pack(side="left", padx=6)
         ttk.Button(bar, text="Обновить", command=self.refresh).pack(side="left")
-        ttk.Button(bar, text="Добавить демо-пакет", command=self.add_demo).pack(
-            side="left", padx=6
-        )
         self.count_label = ttk.Label(bar, text="")
         self.count_label.pack(side="left", padx=10)
         ttk.Button(bar, text="Закрыть", command=self.on_close).pack(side="right")
@@ -236,14 +338,13 @@ class App(tk.Frame):
             height=4,
             selectmode="extended",
         )
-        queue_headings = {
-            "id": ("ID", 50),
-            "name": ("Имя", 160),
-            "version": ("Версия", 80),
-            "size": ("Размер", 90),
-            "queued": ("Поставлен в очередь", 170),
-        }
-        for key, (title, width) in queue_headings.items():
+        for key, title, width in (
+            ("id", "ID", 50),
+            ("name", "Имя", 160),
+            ("version", "Версия", 80),
+            ("size", "Размер", 90),
+            ("queued", "Поставлен в очередь", 170),
+        ):
             self.queue_tree.heading(key, text=title)
             self.queue_tree.column(key, width=width, anchor="w")
         self.queue_tree.pack(side="left", fill="both", expand=True)
@@ -274,15 +375,14 @@ class App(tk.Frame):
         self.tree = ttk.Treeview(
             left, columns=columns, show="headings", selectmode="browse"
         )
-        headings = {
-            "id": ("ID", 45),
-            "name": ("Имя", 110),
-            "version": ("Версия", 65),
-            "status": ("Статус", 85),
-            "size": ("Размер", 75),
-            "created": ("Создан", 115),
-        }
-        for key, (title, width) in headings.items():
+        for key, title, width in (
+            ("id", "ID", 45),
+            ("name", "Имя", 110),
+            ("version", "Версия", 65),
+            ("status", "Статус", 85),
+            ("size", "Размер", 75),
+            ("created", "Создан", 115),
+        ):
             self.tree.heading(key, text=title)
             self.tree.column(key, width=width, anchor="w")
         self.tree.pack(side="left", fill="both", expand=True)
@@ -307,7 +407,7 @@ class App(tk.Frame):
             ("created", "Создан:"),
             ("size", "Размер пакета:"),
             ("total", "Суммарный размер:"),
-            ("files", "Файлов:"),
+            ("files", "Полей / файлов:"),
             ("compressed", "Сжатие:"),
             ("description", "Описание:"),
         ]
@@ -315,7 +415,7 @@ class App(tk.Frame):
             row = ttk.Frame(info)
             row.pack(side="top", fill="x", pady=1)
             ttk.Label(row, text=title, width=20, anchor="w").pack(side="left")
-            value = ttk.Label(row, text="—", wraplength=480, justify="left")
+            value = ttk.Label(row, text="—", wraplength=470, justify="left")
             value.pack(side="left", fill="x", expand=True)
             self.fields[key] = value
 
@@ -330,17 +430,18 @@ class App(tk.Frame):
             sha_row, text="Копировать", width=12, command=self._copy_sha
         ).pack(side="left", padx=(6, 0))
 
-        files_frame = ttk.LabelFrame(right, text="Файлы в пакете", padding=6)
+        files_frame = ttk.LabelFrame(right, text="Содержимое пакета", padding=6)
         files_frame.pack(side="top", fill="both", expand=True, pady=(6, 0))
         self.entries_tree = ttk.Treeview(
             files_frame, columns=("path", "size", "crc"), show="headings"
         )
-        self.entries_tree.heading("path", text="Путь в пакете")
-        self.entries_tree.heading("size", text="Размер")
-        self.entries_tree.heading("crc", text="CRC32")
-        self.entries_tree.column("path", width=380, anchor="w")
-        self.entries_tree.column("size", width=85, anchor="e")
-        self.entries_tree.column("crc", width=85, anchor="w")
+        for key, title, width in (
+            ("path", "Имя поля / путь", 360),
+            ("size", "Размер", 85),
+            ("crc", "CRC32", 85),
+        ):
+            self.entries_tree.heading(key, text=title)
+            self.entries_tree.column(key, width=width, anchor="w")
         self.entries_tree.pack(side="left", fill="both", expand=True)
         entries_scroll = ttk.Scrollbar(
             files_frame, orient="vertical", command=self.entries_tree.yview
@@ -452,9 +553,7 @@ class App(tk.Frame):
         self.fields["version"].config(text=row["version"])
         self.fields["id"].config(text=str(pid))
         self.fields["author"].config(text=row["author"] or "—")
-        self.fields["status"].config(
-            text=STATUS_LABELS.get(status, status)
-        )
+        self.fields["status"].config(text=STATUS_LABELS.get(status, status))
         self.fields["created"].config(text=row["created_at"])
         self.fields["description"].config(text=row["description"] or "—")
         self.fill_btn.config(
@@ -465,18 +564,34 @@ class App(tk.Frame):
         if not data:
             self.fields["size"].config(text="0 Б")
             self.fields["total"].config(text="0 Б")
-            self.fields["files"].config(text="0")
+            self.fields["files"].config(
+                text=str(len(parse_fields(row["fields"])))
+            )
             self.fields["compressed"].config(text="—")
             self.sha_var.set("—")
             self.entries_tree.delete(*self.entries_tree.get_children())
+            for field in parse_fields(row["fields"]):
+                self.entries_tree.insert(
+                    "",
+                    "end",
+                    values=(
+                        field["name"],
+                        f"{field['size']} Б",
+                        "ожидает заполнения",
+                    ),
+                )
             self._set_meta(
                 {
                     "author": row["author"],
                     "description": row["description"],
+                    "fields": [
+                        {"name": f["name"], "size": f["size"]}
+                        for f in parse_fields(row["fields"])
+                    ],
                 }
             )
             self.status_var.set(
-                "Пакет не заполнен — нажмите «Заполнить…» и добавьте файлы"
+                "Шапка пакета: поля заданы, значения ещё не заполнены"
             )
             return
 
@@ -507,7 +622,7 @@ class App(tk.Frame):
             )
         self._set_meta(pkg.meta)
         self.status_var.set(
-            f"«{pkg.name}» {pkg.version}: файлов {len(pkg.entries)}, "
+            f"«{pkg.name}» {pkg.version}: элементов {len(pkg.entries)}, "
             f"{format_size(pkg.size_bytes)}"
         )
 
@@ -541,7 +656,7 @@ class App(tk.Frame):
             return
         pid = int(selection[0])
         row = self.conn.execute(
-            "SELECT status FROM packages WHERE id = ?", (pid,)
+            "SELECT status, fields FROM packages WHERE id = ?", (pid,)
         ).fetchone()
         if row is None:
             return
@@ -551,31 +666,19 @@ class App(tk.Frame):
                 "Заполнять можно только пакет со статусом «шапка».",
             )
             return
+        if not parse_fields(row["fields"]):
+            messagebox.showinfo(
+                "Нет полей",
+                "В шапке не задано ни одного поля. Создайте пакет заново "
+                "и добавьте поля.",
+            )
+            return
         FillWindow(self, pid)
-
-    def add_demo(self) -> None:
-        max_id = self.conn.execute(
-            "SELECT coalesce(max(id), 0) FROM packages"
-        ).fetchone()[0]
-        number = int(max_id) + 1
-        blob = build_package(
-            f"package-{number}",
-            "1.0",
-            {
-                "note.txt": f"Пакет номер {number}\n".encode("utf-8"),
-                "blob.bin": bytes([number % 256]) * (64 * number),
-            },
-            {"author": "кнопка «Добавить демо-пакет»"},
-        )
-        insert_package(self.conn, blob)
-        self.refresh(select_last=True)
 
     def send_selected(self) -> None:
         ids = [int(iid) for iid in self.queue_tree.selection()]
         if not ids:
-            messagebox.showinfo(
-                "Очередь", "Выберите пакеты в очереди отправки."
-            )
+            messagebox.showinfo("Очередь", "Выберите пакеты в очереди отправки.")
             return
         count = mark_sent(self.conn, ids)
         self.refresh(select_id=self.current_id)
@@ -604,16 +707,17 @@ class App(tk.Frame):
 
 
 class NewPackageWindow(tk.Toplevel):
-    """Окно создания шапки пакета."""
+    """Окно создания шапки: имя, версия, описание и поля с размерами."""
 
     def __init__(self, app: App) -> None:
         super().__init__(app.winfo_toplevel())
         self.app = app
-        self.title("Новый пакет — шапка")
-        self.geometry("520x420")
-        self.minsize(460, 380)
+        self.title("Новый пакет — шапка и поля")
+        self.geometry("680x620")
+        self.minsize(600, 520)
         self.transient(app.winfo_toplevel())
         self.grab_set()
+        self.fields: list[dict] = []
 
         form = ttk.Frame(self, padding=10)
         form.pack(fill="both", expand=True)
@@ -634,23 +738,125 @@ class NewPackageWindow(tk.Toplevel):
                 side="left", fill="x", expand=True
             )
 
-        ttk.Label(form, text="Описание:", anchor="w").pack(
-            fill="x", pady=(8, 2)
-        )
+        ttk.Label(form, text="Описание:", anchor="w").pack(fill="x", pady=(8, 2))
         self.description_text = tk.Text(
-            form, height=5, wrap="word", font=("Consolas", 9)
+            form, height=3, wrap="word", font=("Consolas", 9)
         )
-        self.description_text.pack(fill="both", expand=True)
+        self.description_text.pack(fill="x")
         self.description_text.insert("1.0", "Описание пакета")
 
-        buttons = ttk.Frame(form)
-        buttons.pack(fill="x", pady=(10, 0))
-        ttk.Button(buttons, text="Создать шапку", command=self._create).pack(
+        fields_frame = ttk.LabelFrame(
+            form, text="Поля пакета (имя, размер в байтах, значение hex)", padding=6
+        )
+        fields_frame.pack(fill="both", expand=True, pady=(8, 0))
+
+        add_row = ttk.Frame(fields_frame)
+        add_row.pack(fill="x", pady=(0, 4))
+        self.field_name_var = tk.StringVar()
+        self.field_size_var = tk.StringVar(value="4")
+        self.field_value_var = tk.StringVar()
+        ttk.Label(add_row, text="Имя:").pack(side="left")
+        ttk.Entry(add_row, textvariable=self.field_name_var, width=16).pack(
+            side="left", padx=4
+        )
+        ttk.Label(add_row, text="Байт:").pack(side="left")
+        ttk.Entry(add_row, textvariable=self.field_size_var, width=6).pack(
+            side="left", padx=4
+        )
+        ttk.Label(add_row, text="Hex:").pack(side="left")
+        ttk.Entry(add_row, textvariable=self.field_value_var, width=22).pack(
+            side="left", padx=4
+        )
+        ttk.Button(add_row, text="Добавить", command=self._add_field).pack(
+            side="left", padx=(6, 0)
+        )
+
+        tree_wrap = ttk.Frame(fields_frame)
+        tree_wrap.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(
+            tree_wrap,
+            columns=("name", "size", "value"),
+            show="headings",
+            height=6,
+        )
+        for key, title, width in (
+            ("name", "Имя поля", 170),
+            ("size", "Размер", 80),
+            ("value", "Значение (hex)", 330),
+        ):
+            self.tree.heading(key, text=title)
+            self.tree.column(key, width=width, anchor="w")
+        self.tree.pack(side="left", fill="both", expand=True)
+        tree_scroll = ttk.Scrollbar(
+            tree_wrap, orient="vertical", command=self.tree.yview
+        )
+        tree_scroll.pack(side="right", fill="y")
+        self.tree.configure(yscrollcommand=tree_scroll.set)
+
+        buttons = ttk.Frame(fields_frame)
+        buttons.pack(fill="x", pady=(4, 0))
+        ttk.Button(
+            buttons, text="Удалить выбранное поле", command=self._remove_field
+        ).pack(side="left")
+        self.hint_var = tk.StringVar(
+            value="Значение — hex-пары, например: 01 FF A0 (короче размера — "
+            "дополнится нулями)"
+        )
+        ttk.Label(
+            buttons, textvariable=self.hint_var, foreground="#666666"
+        ).pack(side="left", padx=8)
+
+        actions = ttk.Frame(form)
+        actions.pack(fill="x", pady=(8, 0))
+        ttk.Button(actions, text="Создать шапку", command=self._create).pack(
             side="left"
         )
-        ttk.Button(buttons, text="Отмена", command=self.destroy).pack(
+        ttk.Button(actions, text="Отмена", command=self.destroy).pack(
             side="left", padx=6
         )
+
+    def _add_field(self) -> None:
+        name = self.field_name_var.get().strip()
+        if not name:
+            messagebox.showwarning("Поле", "Укажите имя поля.")
+            return
+        if any(field["name"] == name for field in self.fields):
+            messagebox.showwarning("Поле", f"Поле «{name}» уже добавлено.")
+            return
+        try:
+            size = int(self.field_size_var.get().strip())
+        except ValueError:
+            messagebox.showwarning("Поле", "Размер поля должен быть числом.")
+            return
+        if not 1 <= size <= 1_000_000:
+            messagebox.showwarning(
+                "Поле", "Размер поля — от 1 до 1 000 000 байт."
+            )
+            return
+        try:
+            value = hex_to_bytes(self.field_value_var.get(), size)
+        except ValueError as exc:
+            messagebox.showwarning("Поле", str(exc))
+            return
+
+        field = {"name": name, "size": size, "value": value.hex().upper()}
+        self.fields.append(field)
+        self.tree.insert(
+            "",
+            "end",
+            values=(name, f"{size} Б", format_hex(value)),
+        )
+        self.field_name_var.set("")
+        self.field_value_var.set("")
+
+    def _remove_field(self) -> None:
+        selected = self.tree.selection()
+        if not selected:
+            return
+        index = self.tree.index(selected[0])
+        self.tree.delete(selected[0])
+        if 0 <= index < len(self.fields):
+            self.fields.pop(index)
 
     def _create(self) -> None:
         name = self.name_var.get().strip()
@@ -660,6 +866,11 @@ class NewPackageWindow(tk.Toplevel):
                 "Проверьте поля", "Имя и версия пакета обязательны."
             )
             return
+        if not self.fields:
+            messagebox.showwarning(
+                "Нет полей", "Добавьте хотя бы одно поле пакета."
+            )
+            return
         try:
             pid = create_header(
                 self.app.conn,
@@ -667,6 +878,7 @@ class NewPackageWindow(tk.Toplevel):
                 version,
                 self.author_var.get().strip(),
                 self.description_text.get("1.0", "end").strip(),
+                self.fields,
             )
         except sqlite3.IntegrityError:
             messagebox.showerror(
@@ -677,29 +889,36 @@ class NewPackageWindow(tk.Toplevel):
             return
         self.app.refresh(select_id=pid)
         self.app.status_var.set(
-            f"Создана шапка пакета «{name}» {version} — нажмите «Заполнить…»"
+            f"Создана шапка «{name}» {version}: полей {len(self.fields)} — "
+            "нажмите «Заполнить…»"
         )
         self.destroy()
 
 
 class FillWindow(tk.Toplevel):
-    """Окно заполнения пакета файлами."""
+    """Окно-бинарный редактор: поля, их размеры и hex-значения."""
 
     def __init__(self, app: App, package_id: int) -> None:
         super().__init__(app.winfo_toplevel())
         self.app = app
         self.package_id = package_id
-        self.files: list[str] = []
         self.row = app.conn.execute(
             "SELECT * FROM packages WHERE id = ?", (package_id,)
         ).fetchone()
         if self.row is None:
             self.destroy()
             return
+        self.fields = parse_fields(self.row["fields"])
+        for field in self.fields:
+            try:
+                data = hex_to_bytes(field["value"], field["size"])
+            except ValueError:
+                data = bytes(field["size"])
+            field["value"] = data.hex().upper()
 
-        self.title(f"Заполнение пакета «{self.row['name']}»")
-        self.geometry("640x520")
-        self.minsize(560, 440)
+        self.title(f"Заполнение: {self.row['name']} {self.row['version']}")
+        self.geometry("760x680")
+        self.minsize(680, 560)
         self.transient(app.winfo_toplevel())
         self.grab_set()
 
@@ -710,34 +929,60 @@ class FillWindow(tk.Toplevel):
             text=f"Пакет: {self.row['name']} {self.row['version']}",
             font=("Segoe UI", 10, "bold"),
         ).pack(side="left")
-        ttk.Label(
-            head, text=f"id={package_id}", foreground="#666666"
-        ).pack(side="right")
-
-        bar = ttk.Frame(self, padding=(8, 0, 8, 4))
-        bar.pack(fill="x")
-        ttk.Button(bar, text="Добавить файлы…", command=self._add_files).pack(
-            side="left"
+        ttk.Label(head, text=f"id={package_id}", foreground="#666666").pack(
+            side="right"
         )
-        ttk.Button(
-            bar, text="Удалить выбранное", command=self._remove_selected
-        ).pack(side="left", padx=6)
-        self.count_label = ttk.Label(bar, text="Файлов: 0")
-        self.count_label.pack(side="left", padx=10)
 
         wrap = ttk.Frame(self, padding=(8, 0))
         wrap.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(
-            wrap, columns=("path", "size"), show="headings", selectmode="extended"
+            wrap,
+            columns=("offset", "name", "size", "value"),
+            show="headings",
+            selectmode="browse",
         )
-        self.tree.heading("path", text="Файл")
-        self.tree.heading("size", text="Размер")
-        self.tree.column("path", width=480, anchor="w")
-        self.tree.column("size", width=110, anchor="e")
+        for key, title, width in (
+            ("offset", "Смещение", 90),
+            ("name", "Поле", 150),
+            ("size", "Размер", 80),
+            ("value", "Значение (hex)", 380),
+        ):
+            self.tree.heading(key, text=title)
+            self.tree.column(key, width=width, anchor="w")
         self.tree.pack(side="left", fill="both", expand=True)
-        scroll = ttk.Scrollbar(wrap, orient="vertical", command=self.tree.yview)
-        scroll.pack(side="right", fill="y")
-        self.tree.configure(yscrollcommand=scroll.set)
+        tree_scroll = ttk.Scrollbar(
+            wrap, orient="vertical", command=self.tree.yview
+        )
+        tree_scroll.pack(side="right", fill="y")
+        self.tree.configure(yscrollcommand=tree_scroll.set)
+        self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        self.tree.bind("<Double-1>", lambda _event: self.value_entry.focus_set())
+
+        edit = ttk.Frame(self, padding=(8, 6))
+        edit.pack(fill="x")
+        self.selected_var = tk.StringVar(value="Поле не выбрано")
+        ttk.Label(edit, textvariable=self.selected_var, width=28, anchor="w").pack(
+            side="left"
+        )
+        self.value_var = tk.StringVar()
+        self.value_entry = ttk.Entry(edit, textvariable=self.value_var)
+        self.value_entry.pack(side="left", fill="x", expand=True, padx=6)
+        ttk.Button(edit, text="Применить", command=self._apply_value).pack(
+            side="left"
+        )
+
+        preview_frame = ttk.LabelFrame(self, text="Бинарный пакет (hex-дамп)", padding=6)
+        preview_frame.pack(fill="both", expand=True, padx=8, pady=(0, 4))
+        self.preview_text = tk.Text(
+            preview_frame, height=9, wrap="none", font=("Consolas", 9)
+        )
+        self.preview_text.pack(side="left", fill="both", expand=True)
+        preview_scroll = ttk.Scrollbar(
+            preview_frame, orient="vertical", command=self.preview_text.yview
+        )
+        preview_scroll.pack(side="right", fill="y")
+        self.preview_text.configure(yscrollcommand=preview_scroll.set)
+        self.preview_text.config(state="disabled")
 
         buttons = ttk.Frame(self, padding=8)
         buttons.pack(fill="x")
@@ -749,85 +994,115 @@ class FillWindow(tk.Toplevel):
         )
 
         self.status_var = tk.StringVar(
-            value="Добавьте файлы и соберите пакет"
+            value="Выберите поле, введите hex и нажмите «Применить»"
         )
         ttk.Label(
             self, textvariable=self.status_var, anchor="w", padding=(8, 0, 8, 6)
         ).pack(fill="x")
 
-    def _add_files(self) -> None:
-        paths = filedialog.askopenfilenames(title="Файлы для пакета")
-        if not paths:
-            return
-        for path in paths:
-            if path not in self.files:
-                self.files.append(path)
-        self._render()
+        self._render_tree()
+        self._update_preview()
+        if self.fields:
+            self.tree.selection_set(self.tree.get_children()[0])
+            self._on_select()
 
-    def _remove_selected(self) -> None:
-        selected = sorted(
-            (self.tree.index(iid) for iid in self.tree.selection()), reverse=True
-        )
-        for index in selected:
-            if 0 <= index < len(self.files):
-                self.files.pop(index)
-        self._render()
-
-    def _render(self) -> None:
+    def _render_tree(self) -> None:
         self.tree.delete(*self.tree.get_children())
-        total = 0
-        for index, raw in enumerate(self.files):
-            try:
-                size = Path(raw).stat().st_size
-                total += size
-                size_text = format_size(size)
-            except OSError:
-                size_text = "?"
+        offset = 0
+        for index, field in enumerate(self.fields):
             self.tree.insert(
-                "", "end", iid=str(index), values=(raw, size_text)
+                "",
+                "end",
+                iid=str(index),
+                values=(
+                    f"0x{offset:04X}",
+                    field["name"],
+                    f"{field['size']} Б",
+                    format_hex(bytes.fromhex(field["value"])),
+                ),
             )
-        suffix = f" · {format_size(total)}" if total else ""
-        self.count_label.config(text=f"Файлов: {len(self.files)}{suffix}")
+            offset += field["size"]
+
+    def _on_select(self, _event=None) -> None:
+        selection = self.tree.selection()
+        if not selection:
+            return
+        index = int(selection[0])
+        field = self.fields[index]
+        self.selected_var.set(
+            f"{field['name']} · {field['size']} Б"
+        )
+        self.value_var.set(format_hex(bytes.fromhex(field["value"])))
+        self.value_entry.focus_set()
+        self.value_entry.selection_range(0, "end")
+
+    def _apply_value(self) -> None:
+        selection = self.tree.selection()
+        if not selection:
+            messagebox.showinfo("Поле", "Выберите поле в списке.")
+            return
+        index = int(selection[0])
+        field = self.fields[index]
+        try:
+            data = hex_to_bytes(self.value_var.get(), field["size"])
+        except ValueError as exc:
+            messagebox.showwarning("Значение", str(exc))
+            return
+        field["value"] = data.hex().upper()
+        self.tree.item(
+            str(index),
+            values=(
+                self.tree.item(str(index), "values")[0],
+                field["name"],
+                f"{field['size']} Б",
+                format_hex(data),
+            ),
+        )
+        self._update_preview()
+        self.status_var.set(
+            f"Поле «{field['name']}» = {format_hex(data)} — нажмите "
+            "«Собрать…» или правьте дальше"
+        )
+
+    def _update_preview(self) -> None:
+        payload = b"".join(bytes.fromhex(field["value"]) for field in self.fields)
+        self.preview_text.config(state="normal")
+        self.preview_text.delete("1.0", "end")
+        self.preview_text.insert("1.0", hex_dump(payload))
+        self.preview_text.config(state="disabled")
 
     def _build(self) -> None:
-        if not self.files:
-            messagebox.showwarning(
-                "Нет файлов", "Добавьте хотя бы один файл."
-            )
-            return
-
-        files: dict[str, bytes] = {}
-        for raw in self.files:
-            path = Path(raw)
+        entries: dict[str, bytes] = {}
+        for index, field in enumerate(self.fields, start=1):
             try:
-                data = path.read_bytes()
-            except OSError as exc:
-                messagebox.showerror("Ошибка чтения", f"{raw}:\n{exc}")
-                return
-            name = path.name
-            if name in files:
-                stem, dot, ext = name.rpartition(".")
-                if not dot:
-                    stem, ext = name, ""
-                index = 2
-                while f"{stem} ({index})" + (f".{ext}" if ext else "") in files:
-                    index += 1
-                name = f"{stem} ({index})" + (f".{ext}" if ext else "")
-            files[name] = data
+                data = bytes.fromhex(field["value"])
+            except ValueError:
+                data = bytes(field["size"])
+            if len(data) != field["size"]:
+                data = data[: field["size"]].ljust(field["size"], b"\x00")
+            safe = "".join(
+                char if char.isalnum() or char in "._-" else "_"
+                for char in field["name"]
+            )
+            entries[f"{index:02d}_{safe}.bin"] = data
 
         meta = {
             "author": self.row["author"],
             "description": self.row["description"],
+            "fields": [
+                {"name": field["name"], "size": field["size"]}
+                for field in self.fields
+            ],
         }
         try:
             blob = build_package(
-                self.row["name"], self.row["version"], files, meta
+                self.row["name"], self.row["version"], entries, meta
             )
         except PackageError as exc:
             messagebox.showerror("Ошибка сборки", str(exc))
             return
 
-        fill_package(self.app.conn, self.package_id, blob)
+        fill_package(self.app.conn, self.package_id, blob, self.fields)
         self.app.refresh(select_id=self.package_id)
         self.app.status_var.set(
             f"Пакет «{self.row['name']}» {self.row['version']} собран "
