@@ -1229,17 +1229,18 @@ class App(tk.Frame):
 
 
 class NewPackageWindow(tk.Toplevel):
-    """Создание шапки: имя, версия, описание и поля с размерами в байтах."""
+    """Создание шапки: имя, версия, описание и таблица полей (как в DBeaver)."""
 
     def __init__(self, app: App) -> None:
         super().__init__(app.winfo_toplevel())
         self.app = app
         self.title("Новый пакет — шапка и поля")
-        self.geometry("680x560")
-        self.minsize(600, 480)
+        self.geometry("840x580")
+        self.minsize(740, 500)
         self.transient(app.winfo_toplevel())
         self.grab_set()
-        self.fields: list[dict] = []
+        self.rows: list[dict] = []
+        self._editing = False
 
         form = ttk.Frame(self, padding=10)
         form.pack(fill="both", expand=True)
@@ -1267,80 +1268,65 @@ class NewPackageWindow(tk.Toplevel):
         self.description_text.pack(fill="x")
         self.description_text.insert("1.0", "Описание пакета")
 
-        fields_frame = ttk.LabelFrame(
-            form, text="Поля пакета (имя и размер в байтах)", padding=6
-        )
+        fields_frame = ttk.LabelFrame(form, text="Поля пакета", padding=6)
         fields_frame.pack(fill="both", expand=True, pady=(8, 0))
 
-        add_row = ttk.Frame(fields_frame)
-        add_row.pack(fill="x", pady=(0, 4))
-        self.field_name_var = tk.StringVar()
-        self.field_size_var = tk.StringVar(value="4")
-        self.field_value_var = tk.StringVar()
-        self.mode_var = tk.StringVar(value="размер (байт)")
-        ttk.Label(add_row, text="Имя:").pack(side="left")
-        ttk.Entry(add_row, textvariable=self.field_name_var, width=16).pack(
-            side="left", padx=4
+        bar = ttk.Frame(fields_frame)
+        bar.pack(fill="x", pady=(0, 4))
+        ttk.Button(bar, text="Добавить строку", command=self._add_row).pack(
+            side="left"
         )
-        ttk.Label(add_row, text="Тип:").pack(side="left")
-        ttk.Combobox(
-            add_row,
-            textvariable=self.mode_var,
-            state="readonly",
-            width=24,
-            values=["размер (байт)", "последовательность байтов (hex)"],
-        ).pack(side="left", padx=4)
-
-        size_row = ttk.Frame(fields_frame)
-        size_row.pack(fill="x", pady=(0, 4))
-        ttk.Label(size_row, text="Байт:").pack(side="left")
-        ttk.Entry(size_row, textvariable=self.field_size_var, width=8).pack(
-            side="left", padx=4
+        ttk.Button(bar, text="Удалить строку", command=self._remove_row).pack(
+            side="left", padx=6
         )
-        ttk.Label(size_row, text="Hex:").pack(side="left")
-        ttk.Entry(size_row, textvariable=self.field_value_var, width=20).pack(
-            side="left", padx=4
+        ttk.Button(bar, text="Вверх", command=lambda: self._move(-1)).pack(
+            side="left"
         )
-        ttk.Button(
-            size_row, text="Данные…", command=self._open_data_dialog
-        ).pack(side="left", padx=(2, 4))
-        ttk.Button(size_row, text="Добавить", command=self._add_field).pack(
-            side="left", padx=(6, 0)
+        ttk.Button(bar, text="Вниз", command=lambda: self._move(1)).pack(
+            side="left", padx=6
         )
+        ttk.Label(
+            bar,
+            text="двойной клик по ячейке — редактирование",
+            foreground="#666666",
+        ).pack(side="right")
 
         wrap = ttk.Frame(fields_frame)
         wrap.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(
-            wrap, columns=("name", "size"), show="headings", height=6
+            wrap,
+            columns=("name", "type", "size", "value"),
+            show="headings",
+            height=8,
+            selectmode="browse",
         )
         for key, title, width in (
-            ("name", "Имя поля", 300),
-            ("size", "Размер", 100),
+            ("name", "Имя", 160),
+            ("type", "Тип", 190),
+            ("size", "Размер", 90),
+            ("value", "Значение (hex)", 220),
         ):
             self.tree.heading(key, text=title)
             self.tree.column(key, width=width, anchor="w")
         self.tree.pack(side="left", fill="both", expand=True)
-        tree_scroll = ttk.Scrollbar(wrap, orient="vertical", command=self.tree.yview)
+        tree_scroll = ttk.Scrollbar(
+            wrap, orient="vertical", command=self.tree.yview
+        )
         tree_scroll.pack(side="right", fill="y")
         self.tree.configure(yscrollcommand=tree_scroll.set)
+        self.tree.bind("<Double-1>", self._on_double)
 
-        buttons = ttk.Frame(fields_frame)
-        buttons.pack(fill="x", pady=(4, 0))
-        ttk.Button(
-            buttons, text="Удалить выбранное", command=self._remove_field
-        ).pack(side="left")
-        ttk.Button(buttons, text="Вверх", command=lambda: self._move(-1)).pack(
-            side="left", padx=6
-        )
-        ttk.Button(buttons, text="Вниз", command=lambda: self._move(1)).pack(
-            side="left"
-        )
+        hint = ttk.Frame(fields_frame)
+        hint.pack(fill="x", pady=(4, 0))
         ttk.Label(
-            buttons,
-            text="поле — размер в байтах или hex-последовательность · "
-            "значения — в «Заполнить…»",
+            hint,
+            text="Тип «размер (байт)» — значение из нулей; тип "
+            "«последовательность (hex)» — размер вычисляется из байтов. "
+            "Значения заполняются в «Заполнить…».",
             foreground="#666666",
-        ).pack(side="right")
+            wraplength=640,
+            justify="left",
+        ).pack(side="left")
 
         actions = ttk.Frame(form)
         actions.pack(fill="x", pady=(8, 0))
@@ -1351,72 +1337,27 @@ class NewPackageWindow(tk.Toplevel):
             side="left", padx=6
         )
 
-    def _add_field(self) -> None:
-        name = self.field_name_var.get().strip()
-        if not name:
-            messagebox.showwarning("Поле", "Укажите имя поля.")
-            return
-        if any(field["name"] == name for field in self.fields):
-            messagebox.showwarning("Поле", f"Поле «{name}» уже добавлено.")
-            return
+        self._add_row()
+        self._add_row()
 
-        mode = self.mode_var.get()
-        if mode.startswith("размер"):
-            try:
-                size = int(self.field_size_var.get().strip())
-            except ValueError:
-                messagebox.showwarning("Поле", "Размер поля должен быть числом.")
-                return
-            if not 1 <= size <= MAX_FIELD_SIZE:
-                messagebox.showwarning(
-                    "Поле", f"Размер поля — от 1 до {MAX_FIELD_SIZE} байт."
-                )
-                return
-            value = zero_value(size)
-        else:
-            try:
-                data = hex_sequence_to_bytes(self.field_value_var.get())
-            except ValueError as exc:
-                messagebox.showwarning("Поле", str(exc))
-                return
-            if len(data) > MAX_FIELD_SIZE:
-                messagebox.showwarning(
-                    "Поле", f"Последовательность длиннее {MAX_FIELD_SIZE} байт."
-                )
-                return
-            size = len(data)
-            value = data.hex().upper()
-
-        self.fields.append({"name": name, "size": size, "value": value})
-        self._render()
-        self.field_name_var.set("")
-        self.field_value_var.set("")
-
-    def _open_data_dialog(self) -> None:
-        raw = self.field_value_var.get().strip()
-        try:
-            initial = hex_sequence_to_bytes(raw) if raw else b""
-        except ValueError:
-            initial = b""
-        data = DataDialog.ask(
-            self,
-            title="Данные поля",
-            size=MAX_FIELD_SIZE,
-            initial=initial[:MAX_FIELD_SIZE],
-            pad=False,
+    # ------------------------------------------------------------- строки
+    def _add_row(self) -> None:
+        self.rows.append(
+            {"name": "", "type": "размер (байт)", "size": "4", "value": ""}
         )
-        if data is None:
-            return
-        self.mode_var.set("последовательность байтов (hex)")
-        self.field_value_var.set(data.hex().upper())
+        self._render()
+        children = self.tree.get_children()
+        if children:
+            self.tree.selection_set(children[-1])
+            self.tree.focus(children[-1])
 
-    def _remove_field(self) -> None:
+    def _remove_row(self) -> None:
         selection = self.tree.selection()
         if not selection:
             return
         index = self.tree.index(selection[0])
-        if 0 <= index < len(self.fields):
-            self.fields.pop(index)
+        if 0 <= index < len(self.rows):
+            self.rows.pop(index)
         self._render()
 
     def _move(self, delta: int) -> None:
@@ -1424,7 +1365,7 @@ class NewPackageWindow(tk.Toplevel):
         if not selection:
             return
         index = self.tree.index(selection[0])
-        if move_item(self.fields, index, delta):
+        if move_item(self.rows, index, delta):
             self._render()
             new_iid = str(index + delta)
             if new_iid in self.tree.get_children():
@@ -1432,14 +1373,104 @@ class NewPackageWindow(tk.Toplevel):
 
     def _render(self) -> None:
         self.tree.delete(*self.tree.get_children())
-        for index, field in enumerate(self.fields):
+        for index, row in enumerate(self.rows):
             self.tree.insert(
-                "",
-                "end",
-                iid=str(index),
-                values=(field["name"], f"{field['size']} Б"),
+                "", "end", iid=str(index), values=self._display(row)
             )
 
+    def _display(self, row: dict) -> tuple:
+        name = row["name"]
+        if row["type"].startswith("размер"):
+            return (name, row["type"], row["size"], "— нули")
+        try:
+            size_text = str(len(hex_sequence_to_bytes(row["value"])))
+        except ValueError:
+            size_text = "—"
+        return (name, row["type"], size_text, row["value"])
+
+    # ------------------------------------------------------- редактирование
+    def _on_double(self, event) -> None:
+        iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
+        col = self.tree.identify_column(event.x)
+        index = int(iid)
+        if col == "#1":
+            self._edit_text(iid, "#1", index, "name")
+        elif col == "#2":
+            self._edit_type(iid, index)
+        elif col == "#3":
+            self._edit_text(iid, "#3", index, "size")
+        elif col == "#4":
+            self._edit_text(iid, "#4", index, "value")
+
+    def _edit_text(self, iid: str, column: str, index: int, key: str) -> None:
+        if self._editing:
+            return
+        bbox = self.tree.bbox(iid, column)
+        if not bbox:
+            return
+        self._editing = True
+        x, y, width, height = bbox
+        entry = tk.Entry(self.tree)
+        entry.place(x=x, y=y, width=width, height=height)
+        entry.insert(0, self.rows[index][key])
+        entry.select_range(0, "end")
+        entry.focus_set()
+        done = {"v": False}
+
+        def finish(save: bool) -> None:
+            if done["v"]:
+                return
+            done["v"] = True
+            if save:
+                self.rows[index][key] = entry.get().strip()
+            entry.destroy()
+            self._editing = False
+            self._render()
+            if str(index) in self.tree.get_children():
+                self.tree.selection_set(str(index))
+
+        entry.bind("<Return>", lambda _event: finish(True))
+        entry.bind("<Escape>", lambda _event: finish(False))
+        entry.bind("<FocusOut>", lambda _event: finish(True))
+
+    def _edit_type(self, iid: str, index: int) -> None:
+        if self._editing:
+            return
+        bbox = self.tree.bbox(iid, "#2")
+        if not bbox:
+            return
+        self._editing = True
+        x, y, width, height = bbox
+        combo = ttk.Combobox(
+            self.tree,
+            state="readonly",
+            values=["размер (байт)", "последовательность (hex)"],
+        )
+        combo.place(x=x, y=y, width=width, height=height + 8)
+        combo.set(self.rows[index]["type"])
+        combo.focus_set()
+        done = {"v": False}
+
+        def finish(save: bool) -> None:
+            if done["v"]:
+                return
+            done["v"] = True
+            if save:
+                self.rows[index]["type"] = combo.get()
+            combo.destroy()
+            self._editing = False
+            self._render()
+            if str(index) in self.tree.get_children():
+                self.tree.selection_set(str(index))
+
+        combo.bind("<<ComboboxSelected>>", lambda _event: finish(True))
+        combo.bind("<Return>", lambda _event: finish(True))
+        combo.bind("<Escape>", lambda _event: finish(False))
+        combo.bind("<FocusOut>", lambda _event: finish(True))
+
+    # ------------------------------------------------------------- создание
     def _create(self) -> None:
         name = self.name_var.get().strip()
         version = self.version_var.get().strip()
@@ -1448,11 +1479,62 @@ class NewPackageWindow(tk.Toplevel):
                 "Проверьте поля", "Имя и версия пакета обязательны."
             )
             return
-        if not self.fields:
+
+        fields: list[dict] = []
+        names: set[str] = set()
+        for row in self.rows:
+            field_name = row["name"].strip()
+            if not field_name:
+                continue
+            if field_name in names:
+                messagebox.showwarning(
+                    "Поле", f"Поле «{field_name}» повторяется."
+                )
+                return
+            names.add(field_name)
+            if row["type"].startswith("размер"):
+                try:
+                    size = int(row["size"].strip())
+                except ValueError:
+                    messagebox.showwarning(
+                        "Поле", f"У поля «{field_name}» размер не число."
+                    )
+                    return
+                if not 1 <= size <= MAX_FIELD_SIZE:
+                    messagebox.showwarning(
+                        "Поле",
+                        f"Размер поля «{field_name}» — от 1 до "
+                        f"{MAX_FIELD_SIZE} байт.",
+                    )
+                    return
+                value = zero_value(size)
+            else:
+                try:
+                    data = hex_sequence_to_bytes(row["value"])
+                except ValueError as exc:
+                    messagebox.showwarning("Поле", f"Поле «{field_name}»: {exc}")
+                    return
+                if not data:
+                    messagebox.showwarning(
+                        "Поле", f"У поля «{field_name}» пустая последовательность."
+                    )
+                    return
+                if len(data) > MAX_FIELD_SIZE:
+                    messagebox.showwarning(
+                        "Поле",
+                        f"Поле «{field_name}» длиннее {MAX_FIELD_SIZE} байт.",
+                    )
+                    return
+                size = len(data)
+                value = data.hex().upper()
+            fields.append({"name": field_name, "size": size, "value": value})
+
+        if not fields:
             messagebox.showwarning(
-                "Нет полей", "Добавьте хотя бы одно поле пакета."
+                "Нет полей", "Заполните хотя бы одну строку полей."
             )
             return
+
         try:
             pid = create_header(
                 self.app.conn,
@@ -1460,7 +1542,7 @@ class NewPackageWindow(tk.Toplevel):
                 version,
                 self.author_var.get().strip(),
                 self.description_text.get("1.0", "end").strip(),
-                self.fields,
+                fields,
             )
         except sqlite3.IntegrityError:
             messagebox.showerror(
@@ -1471,8 +1553,7 @@ class NewPackageWindow(tk.Toplevel):
             return
         self.app.refresh(select_id=pid)
         self.app.status_var.set(
-            f"Создана шапка «{name}» {version}: полей {len(self.fields)} — "
-            "заполните значения"
+            f"Создана шапка «{name}» {version}: полей {len(fields)}"
         )
         self.destroy()
 
