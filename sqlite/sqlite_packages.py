@@ -5,8 +5,9 @@
      У каждого поля сразу задаётся имя и размер в байтах; поля можно
      удалять и переставлять местами. Создаётся шапка (статус draft).
   2. «Заполнить…» — отдельное окно: для каждого поля задаётся, что в нём
-     находится — hex-значение, как в бинарном редакторе; поля можно
-     переставлять. Внизу — hex-дамп собираемого пакета.
+     находится; поля можно переставлять. Кнопка «Данные…» открывает окно
+     выбора способа ввода: «Пакет» (байты из файла), «Руками» (hex-текст)
+     или «Редактор» (hex-сетка с ASCII). Внизу — hex-дамп собираемого пакета.
   3. «Собрать и поставить в очередь» — значения дополняются нулями до размера
      поля, собирается PGPK-пакет, статус меняется на queued.
   4. «Отправить» / «Отправить все» — статус sent.
@@ -23,7 +24,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
+from tkinter import font as tkfont
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -162,6 +164,609 @@ def move_item(items: list, index: int, delta: int) -> bool:
         return False
     items[index], items[new_index] = items[new_index], items[index]
     return True
+
+
+# --------------------------------------------------------------------------
+# ввод данных: «Пакет», «Руками», «Редактор»
+# --------------------------------------------------------------------------
+
+
+def parse_hex_text(text: str) -> bytes:
+    """Разобрать hex из свободного текста: пробелы, запятые, «0x», переносы."""
+    parts = []
+    for token in text.replace(",", " ").replace(";", " ").split():
+        token = token.strip()
+        if token[:2].lower() == "0x":
+            token = token[2:]
+        if token:
+            parts.append(token)
+    joined = "".join(parts)
+    if not joined:
+        raise ValueError("hex-данные не заданы")
+    if len(joined) % 2:
+        raise ValueError("нечётное число hex-цифр")
+    try:
+        return bytes.fromhex(joined)
+    except ValueError as exc:
+        raise ValueError(f"не hex: {exc}") from exc
+
+
+def format_hex_lines(data: bytes, per_line: int = 16) -> str:
+    lines = []
+    for start in range(0, len(data), per_line):
+        lines.append(
+            " ".join(f"{byte:02X}" for byte in data[start:start + per_line])
+        )
+    return "\n".join(lines)
+
+
+class HexEditorFrame(ttk.Frame):
+    """Hex-редактор: 16 байт в строке, hex-колонка и ASCII, ввод с клавиатуры."""
+
+    BYTES_PER_ROW = 16
+
+    def __init__(
+        self,
+        master,
+        data: bytes = b"",
+        max_size: int | None = None,
+        on_change=None,
+    ) -> None:
+        super().__init__(master)
+        self.max_size = max_size
+        self.on_change = on_change
+        self._data = bytearray(data)
+        self._cursor = 0
+        self._high = True
+        self._content_h = 1
+        self._font = tkfont.Font(family="Consolas", size=11)
+        self._char = max(self._font.measure("0"), 1)
+        self._line = self._font.metrics("linespace") + 4
+        self._pad_top = 4
+        self._x_offset = 6
+        self._x_hex = self._x_offset + 9 * self._char
+        self._x_ascii = self._x_hex + 49 * self._char
+
+        self.canvas = tk.Canvas(
+            self,
+            background="#ffffff",
+            highlightthickness=0,
+            takefocus=True,
+            width=self._x_ascii + 18 * self._char,
+        )
+        scroll = ttk.Scrollbar(
+            self, orient="vertical", command=self.canvas.yview
+        )
+        self.canvas.configure(yscrollcommand=scroll.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+
+        self.canvas.bind("<Button-1>", self._on_click)
+        self.canvas.bind("<Key>", self._on_key)
+        self.canvas.bind("<MouseWheel>", self._on_wheel)
+        self.canvas.bind("<Control-v>", self._on_paste)
+        self.canvas.bind("<Control-V>", self._on_paste)
+
+        self.redraw()
+
+    # ------------------------------------------------------------- данные
+    def get_bytes(self) -> bytes:
+        return bytes(self._data)
+
+    def set_bytes(self, data: bytes) -> None:
+        self._data = bytearray(data)
+        self._cursor = min(self._cursor, len(self._data))
+        self._high = True
+        self.redraw()
+
+    # ------------------------------------------------------------- отрисовка
+    def redraw(self) -> None:
+        rows = max(1, (len(self._data) + self.BYTES_PER_ROW - 1) // self.BYTES_PER_ROW)
+        self.canvas.delete("all")
+        for row in range(rows):
+            y = self._pad_top + row * self._line
+            start = row * self.BYTES_PER_ROW
+            chunk = self._data[start:start + self.BYTES_PER_ROW]
+            hex_text = " ".join(f"{byte:02X}" for byte in chunk)
+            ascii_text = "".join(
+                chr(byte) if 32 <= byte < 127 else "." for byte in chunk
+            )
+            self.canvas.create_text(
+                self._x_offset,
+                y,
+                anchor="nw",
+                text=f"{start:08X}",
+                font=self._font,
+                fill="#8a949e",
+            )
+            self.canvas.create_text(
+                self._x_hex,
+                y,
+                anchor="nw",
+                text=hex_text,
+                font=self._font,
+                fill="#111111",
+            )
+            self.canvas.create_text(
+                self._x_ascii,
+                y,
+                anchor="nw",
+                text=ascii_text,
+                font=self._font,
+                fill="#555f68",
+            )
+        self._content_h = self._pad_top * 2 + rows * self._line
+        self.canvas.configure(
+            scrollregion=(0, 0, self._x_ascii + 18 * self._char, self._content_h)
+        )
+        self._rect = self.canvas.create_rectangle(
+            0, 0, 0, 0, outline="", fill="#cfe4ff"
+        )
+        self.canvas.tag_lower(self._rect)
+        self._place_cursor()
+
+    def _place_cursor(self) -> None:
+        row, col = divmod(self._cursor, self.BYTES_PER_ROW)
+        x = self._x_hex + col * 3 * self._char
+        y = self._pad_top + row * self._line
+        self.canvas.coords(
+            self._rect,
+            x - 2,
+            y - 1,
+            x + 2 * self._char + 2,
+            y + self._line - 2,
+        )
+        self._ensure_visible(row)
+
+    def _ensure_visible(self, row: int) -> None:
+        self.canvas.update_idletasks()
+        height = max(self.canvas.winfo_height(), 1)
+        y = self._pad_top + row * self._line
+        top = self.canvas.canvasy(0)
+        if y < top:
+            self.canvas.yview_moveto(max(0.0, (y - self._line) / self._content_h))
+        elif y + self._line > top + height:
+            self.canvas.yview_moveto(
+                min(1.0, (y + 2 * self._line - height) / self._content_h)
+            )
+
+    # ------------------------------------------------------------- события
+    def _on_click(self, event) -> None:
+        self.canvas.focus_set()
+        y = self.canvas.canvasy(event.y) - self._pad_top
+        x = self.canvas.canvasx(event.x)
+        rows = max(1, (len(self._data) + self.BYTES_PER_ROW - 1) // self.BYTES_PER_ROW)
+        row = min(max(int(y // self._line), 0), rows - 1)
+        if x >= self._x_ascii:
+            col = int((x - self._x_ascii) // self._char)
+        elif x >= self._x_hex:
+            col = int((x - self._x_hex) // (3 * self._char))
+        else:
+            col = 0
+        col = min(max(col, 0), self.BYTES_PER_ROW - 1)
+        self._cursor = min(row * self.BYTES_PER_ROW + col, len(self._data))
+        self._high = True
+        self._place_cursor()
+
+    def _on_wheel(self, event) -> None:
+        self.canvas.yview_scroll(-int(event.delta / 120), "units")
+
+    def _on_key(self, event):
+        if event.char and event.char in "0123456789abcdefABCDEF":
+            self._type_digit(int(event.char, 16))
+            return "break"
+        if event.keysym == "BackSpace":
+            if self._cursor > 0:
+                self._cursor -= 1
+                if self._cursor < len(self._data):
+                    self._data[self._cursor] = 0
+                self._high = True
+                self._after_change()
+            return "break"
+        if event.keysym == "Delete":
+            if self._cursor < len(self._data):
+                self._data[self._cursor] = 0
+                self._high = True
+                self._after_change()
+            return "break"
+        step = 0
+        if event.keysym == "Left":
+            step = -1
+        elif event.keysym == "Right":
+            step = 1
+        elif event.keysym == "Up":
+            step = -self.BYTES_PER_ROW
+        elif event.keysym == "Down":
+            step = self.BYTES_PER_ROW
+        elif event.keysym == "Home":
+            step = -self._cursor
+        elif event.keysym == "End":
+            step = len(self._data) - self._cursor
+        if step:
+            self._cursor = min(max(self._cursor + step, 0), len(self._data))
+            self._high = True
+            self._place_cursor()
+            return "break"
+        return None
+
+    def _type_digit(self, value: int) -> None:
+        if self._cursor >= len(self._data):
+            if self.max_size is not None and len(self._data) >= self.max_size:
+                return
+            self._data.append(value << 4)
+            self._cursor = len(self._data) - 1
+            self._high = False
+            self._after_change()
+            return
+        byte = self._data[self._cursor]
+        if self._high:
+            self._data[self._cursor] = (value << 4) | (byte & 0x0F)
+            self._high = False
+        else:
+            self._data[self._cursor] = (byte & 0xF0) | value
+            self._high = True
+            self._cursor += 1
+        self._after_change()
+
+    def _on_paste(self, _event=None):
+        try:
+            text = self.clipboard_get()
+        except tk.TclError:
+            return "break"
+        try:
+            data = parse_hex_text(text)
+        except ValueError:
+            return "break"
+        if self.max_size is not None:
+            data = data[: max(0, self.max_size - self._cursor)]
+        if not data:
+            return "break"
+        if self._cursor >= len(self._data):
+            self._data.extend(data)
+        else:
+            end = min(len(self._data), self._cursor + len(data))
+            self._data[self._cursor:end] = data[: end - self._cursor]
+            if end == len(self._data) and len(data) > end - self._cursor:
+                self._data.extend(data[end - self._cursor:])
+        self._cursor = min(self._cursor + len(data), len(self._data))
+        self._high = True
+        self._after_change()
+        return "break"
+
+    def _after_change(self) -> None:
+        self.redraw()
+        if self.on_change is not None:
+            self.on_change()
+
+
+class DataDialog(tk.Toplevel):
+    """Отдельное окно: как добавить данные — пакет, руками или в редакторе."""
+
+    def __init__(
+        self,
+        master,
+        *,
+        title: str,
+        size: int,
+        initial: bytes = b"",
+        pad: bool = True,
+    ) -> None:
+        super().__init__(master)
+        self.size = size
+        self.pad = pad
+        self.result: bytes | None = None
+        self._file_bytes: bytes | None = None
+        self._value = initial[:size] if pad else initial
+        if pad:
+            self._value = self._value.ljust(size, b"\x00")
+
+        self.withdraw()
+        self.title(title)
+        self.geometry("820x640")
+        self.minsize(720, 560)
+        self.transient(master.winfo_toplevel())
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+        self.bind("<Escape>", lambda _event: self._cancel())
+
+        head = ttk.Frame(self, padding=(10, 8, 10, 4))
+        head.pack(fill="x")
+        ttk.Label(head, text=title, font=("Segoe UI", 10, "bold")).pack(
+            anchor="w"
+        )
+        if pad:
+            hint = f"Поле: {size} байт. Выберите, как добавить данные."
+        else:
+            hint = f"До {size} байт. Выберите, как добавить данные."
+        ttk.Label(head, text=hint, foreground="#666666").pack(anchor="w")
+
+        self.notebook = ttk.Notebook(self)
+        self.notebook.pack(fill="both", expand=True, padx=10, pady=6)
+        self.packet_tab = ttk.Frame(self.notebook, padding=8)
+        self.manual_tab = ttk.Frame(self.notebook, padding=8)
+        self.editor_tab = ttk.Frame(self.notebook, padding=8)
+        self.notebook.add(self.packet_tab, text="  Пакет  ")
+        self.notebook.add(self.manual_tab, text="  Руками  ")
+        self.notebook.add(self.editor_tab, text="  Редактор  ")
+
+        self._build_packet_tab()
+        self._build_manual_tab()
+        self._build_editor_tab()
+
+        footer = ttk.Frame(self, padding=(10, 4, 10, 10))
+        footer.pack(fill="x")
+        self.status_var = tk.StringVar(
+            value="«Пакет» — взять байты из файла, «Руками» — ввести hex, "
+            "«Редактор» — править байты в сетке."
+        )
+        ttk.Label(
+            footer,
+            textvariable=self.status_var,
+            foreground="#8a4b00",
+            wraplength=520,
+            justify="left",
+        ).pack(side="left", fill="x", expand=True)
+        ttk.Button(footer, text="Готово", command=self._accept).pack(
+            side="right"
+        )
+        ttk.Button(footer, text="Отмена", command=self._cancel).pack(
+            side="right", padx=6
+        )
+
+        self._tab = 0
+        self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+        self._ready = True
+        self._place_over_parent()
+        self.deiconify()
+        self.update_idletasks()
+        self.grab_set()
+
+    def _place_over_parent(self, width: int = 820, height: int = 640) -> None:
+        parent = self.master.winfo_toplevel()
+        parent.update_idletasks()
+        x = parent.winfo_rootx() + (parent.winfo_width() - width) // 2
+        y = parent.winfo_rooty() + (parent.winfo_height() - height) // 2
+        x = max(8, min(x, self.winfo_screenwidth() - width - 8))
+        y = max(8, min(y, self.winfo_screenheight() - height - 48))
+        self.geometry(f"{width}x{height}+{x}+{y}")
+
+    # ------------------------------------------------------------- вкладки
+    def _build_packet_tab(self) -> None:
+        row = ttk.Frame(self.packet_tab)
+        row.pack(fill="x")
+        ttk.Label(row, text="Файл:").pack(side="left")
+        self.file_var = tk.StringVar()
+        ttk.Entry(row, textvariable=self.file_var, state="readonly").pack(
+            side="left", fill="x", expand=True, padx=6
+        )
+        ttk.Button(row, text="Выбрать…", command=self._choose_file).pack(
+            side="left"
+        )
+
+        self.file_info = ttk.Label(
+            self.packet_tab, text="Файл не выбран", foreground="#666666"
+        )
+        self.file_info.pack(fill="x", pady=(4, 2))
+
+        ttk.Label(
+            self.packet_tab,
+            text="Байты файла попадут в поле; лишние обрежутся по размеру поля.",
+            foreground="#666666",
+        ).pack(fill="x", pady=(0, 4))
+
+        wrap = ttk.Frame(self.packet_tab)
+        wrap.pack(fill="both", expand=True)
+        self.packet_preview = tk.Text(
+            wrap, wrap="none", font=("Consolas", 9), state="disabled"
+        )
+        self.packet_preview.pack(side="left", fill="both", expand=True)
+        scroll = ttk.Scrollbar(
+            wrap, orient="vertical", command=self.packet_preview.yview
+        )
+        scroll.pack(side="right", fill="y")
+        self.packet_preview.configure(yscrollcommand=scroll.set)
+        self.packet_preview.config(state="normal")
+        self.packet_preview.insert("1.0", "(файл не выбран)")
+        self.packet_preview.config(state="disabled")
+        self.packet_preview.configure(foreground="#8a949e")
+
+    def _build_manual_tab(self) -> None:
+        ttk.Label(
+            self.manual_tab,
+            text="Введите hex: допускаются пробелы, запятые, «0x» и переводы строк.",
+            foreground="#666666",
+        ).pack(fill="x", pady=(0, 4))
+        wrap = ttk.Frame(self.manual_tab)
+        wrap.pack(fill="both", expand=True)
+        self.manual_text = tk.Text(
+            wrap, wrap="char", font=("Consolas", 10), undo=True
+        )
+        self.manual_text.pack(side="left", fill="both", expand=True)
+        scroll = ttk.Scrollbar(
+            wrap, orient="vertical", command=self.manual_text.yview
+        )
+        scroll.pack(side="right", fill="y")
+        self.manual_text.configure(yscrollcommand=scroll.set)
+        self.manual_text.bind("<KeyRelease>", self._manual_changed)
+        self.manual_text.insert("1.0", format_hex_lines(self._value))
+        self.manual_status = ttk.Label(self.manual_tab, text="")
+        self.manual_status.pack(fill="x", pady=(4, 0))
+        self._manual_changed()
+
+    def _build_editor_tab(self) -> None:
+        ttk.Label(
+            self.editor_tab,
+            text="Кликните по байту и вводите hex-цифры; стрелки — навигация, "
+            "Backspace/Delete — обнулить, Ctrl+V — вставить hex.",
+            foreground="#666666",
+        ).pack(fill="x", pady=(0, 4))
+        self.editor = HexEditorFrame(
+            self.editor_tab,
+            data=self._value,
+            max_size=self.size if self.pad else MAX_FIELD_SIZE,
+            on_change=self._editor_changed,
+        )
+        self.editor.pack(fill="both", expand=True)
+        self.editor_status = ttk.Label(self.editor_tab, text="")
+        self.editor_status.pack(fill="x", pady=(4, 0))
+        self._editor_changed()
+
+    # ------------------------------------------------------------- данные
+    def _manual_changed(self, _event=None) -> None:
+        try:
+            data = parse_hex_text(self.manual_text.get("1.0", "end"))
+        except ValueError as exc:
+            self.manual_status.config(text=str(exc), foreground="#b00020")
+            return
+        if self.pad and len(data) > self.size:
+            self.manual_status.config(
+                text=f"{len(data)} байт — больше поля ({self.size} Б)",
+                foreground="#b00020",
+            )
+            return
+        tail = f" из {self.size}" if self.pad else f" (макс. {self.size})"
+        self.manual_status.config(
+            text=f"Байт: {len(data)}{tail}", foreground="#2e7d32"
+        )
+
+    def _editor_changed(self) -> None:
+        length = len(self.editor.get_bytes())
+        color = "#b00020" if self.pad and length > self.size else "#2e7d32"
+        tail = f" из {self.size}" if self.pad else f" (макс. {self.size})"
+        self.editor_status.config(
+            text=f"Байт: {length}{tail}", foreground=color
+        )
+
+    def _on_tab_changed(self, _event=None) -> None:
+        if not getattr(self, "_ready", False):
+            return
+        index = self.notebook.index(self.notebook.select())
+        if index == self._tab:
+            return
+        self._commit(self._tab)
+        self._tab = index
+        if index == 1:
+            self.manual_text.delete("1.0", "end")
+            self.manual_text.insert("1.0", format_hex_lines(self._value))
+            self._manual_changed()
+            self.manual_text.focus_set()
+        elif index == 2:
+            self.editor.set_bytes(self._value)
+            self._editor_changed()
+            self.editor.canvas.focus_set()
+
+    def _commit(self, index: int) -> None:
+        if index == 1:
+            try:
+                self._value = parse_hex_text(self.manual_text.get("1.0", "end"))
+            except ValueError:
+                pass
+        elif index == 2:
+            self._value = self.editor.get_bytes()
+
+    # ------------------------------------------------------------- действия
+    def _choose_file(self) -> None:
+        path = filedialog.askopenfilename(
+            parent=self, title="Выберите файл-пакет"
+        )
+        if not path:
+            return
+        try:
+            total = Path(path).stat().st_size
+        except OSError as exc:
+            messagebox.showerror("Файл", str(exc), parent=self)
+            return
+        limit = self.size
+        if total > limit:
+            if not messagebox.askyesno(
+                "Файл больше поля",
+                f"Файл {format_size(total)}, а поле — {limit} Б.\n"
+                f"Взять первые {limit} байт?",
+                parent=self,
+            ):
+                return
+        try:
+            with open(path, "rb") as stream:
+                data = stream.read(limit)
+        except OSError as exc:
+            messagebox.showerror("Файл", str(exc), parent=self)
+            return
+        self._file_bytes = data
+        self.file_var.set(path)
+        self.file_info.config(
+            text=f"{Path(path).name} · {format_size(total)} · "
+            f"в поле — {len(data)} Б"
+        )
+        preview = hex_dump(data[:1024])
+        if len(data) > 1024:
+            preview += f"\n… ещё {len(data) - 1024} байт"
+        self.packet_preview.config(state="normal")
+        self.packet_preview.delete("1.0", "end")
+        self.packet_preview.insert("1.0", preview)
+        self.packet_preview.configure(foreground="#111111")
+        self.packet_preview.config(state="disabled")
+        self.status_var.set(
+            "Пакет выбран: нажмите «Готово», чтобы записать байты в поле."
+        )
+
+    def _collect(self) -> bytes | None:
+        index = self.notebook.index(self.notebook.select())
+        if index == 0:
+            if self._file_bytes is None:
+                messagebox.showwarning(
+                    "Данные", "Сначала выберите файл-пакет.", parent=self
+                )
+                return None
+            return self._file_bytes
+        if index == 1:
+            try:
+                return parse_hex_text(self.manual_text.get("1.0", "end"))
+            except ValueError as exc:
+                messagebox.showwarning("Данные", str(exc), parent=self)
+                return None
+        return self.editor.get_bytes()
+
+    def _accept(self) -> None:
+        data = self._collect()
+        if data is None:
+            return
+        if not data:
+            messagebox.showwarning(
+                "Данные", "Данные пусты — введите хотя бы один байт.", parent=self
+            )
+            return
+        if len(data) > self.size:
+            messagebox.showwarning(
+                "Данные",
+                f"{len(data)} байт не влезают в поле {self.size} Б.",
+                parent=self,
+            )
+            return
+        if self.pad:
+            data = data.ljust(self.size, b"\x00")
+        self.result = data
+        self.grab_release()
+        self.destroy()
+
+    def _cancel(self) -> None:
+        self.result = None
+        self.grab_release()
+        self.destroy()
+
+    @classmethod
+    def ask(
+        cls,
+        master,
+        *,
+        title: str,
+        size: int,
+        initial: bytes = b"",
+        pad: bool = True,
+    ) -> bytes | None:
+        dialog = cls(
+            master, title=title, size=size, initial=initial, pad=pad
+        )
+        master.wait_window(dialog)
+        return dialog.result
 
 
 # --------------------------------------------------------------------------
@@ -791,6 +1396,9 @@ class NewPackageWindow(tk.Toplevel):
         ttk.Entry(size_row, textvariable=self.field_value_var, width=20).pack(
             side="left", padx=4
         )
+        ttk.Button(
+            size_row, text="Данные…", command=self._open_data_dialog
+        ).pack(side="left", padx=(2, 4))
         ttk.Button(size_row, text="Добавить", command=self._add_field).pack(
             side="left", padx=(6, 0)
         )
@@ -878,6 +1486,24 @@ class NewPackageWindow(tk.Toplevel):
         self._render()
         self.field_name_var.set("")
         self.field_value_var.set("")
+
+    def _open_data_dialog(self) -> None:
+        raw = self.field_value_var.get().strip()
+        try:
+            initial = hex_sequence_to_bytes(raw) if raw else b""
+        except ValueError:
+            initial = b""
+        data = DataDialog.ask(
+            self,
+            title="Данные поля",
+            size=MAX_FIELD_SIZE,
+            initial=initial[:MAX_FIELD_SIZE],
+            pad=False,
+        )
+        if data is None:
+            return
+        self.mode_var.set("последовательность байтов (hex)")
+        self.field_value_var.set(data.hex().upper())
 
     def _remove_field(self) -> None:
         selection = self.tree.selection()
@@ -1020,20 +1646,25 @@ class FillWindow(tk.Toplevel):
         tree_scroll.pack(side="right", fill="y")
         self.tree.configure(yscrollcommand=tree_scroll.set)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
-        self.tree.bind("<Double-1>", lambda _event: self.value_entry.focus_set())
+        self.tree.bind("<Double-1>", lambda _event: self._edit_data())
 
         edit = ttk.Frame(self, padding=(8, 6))
         edit.pack(fill="x")
         self.selected_var = tk.StringVar(value="Поле не выбрано")
-        ttk.Label(edit, textvariable=self.selected_var, width=28, anchor="w").pack(
+        ttk.Label(edit, textvariable=self.selected_var, width=26, anchor="w").pack(
             side="left"
         )
         self.value_var = tk.StringVar()
-        self.value_entry = ttk.Entry(edit, textvariable=self.value_var)
+        self.value_entry = ttk.Entry(edit, textvariable=self.value_var, state="readonly")
         self.value_entry.pack(side="left", fill="x", expand=True, padx=6)
-        ttk.Button(edit, text="Применить", command=self._apply_value).pack(
-            side="left"
+        self.data_btn = ttk.Button(
+            edit, text="Данные…", command=self._edit_data, state="disabled"
         )
+        self.data_btn.pack(side="left")
+        self.clear_btn = ttk.Button(
+            edit, text="Очистить", command=self._clear_value, state="disabled"
+        )
+        self.clear_btn.pack(side="left", padx=(6, 0))
 
         preview_frame = ttk.LabelFrame(
             self, text="Бинарный пакет (hex-дамп)", padding=6
@@ -1060,7 +1691,8 @@ class FillWindow(tk.Toplevel):
         )
 
         self.status_var = tk.StringVar(
-            value="Выберите поле, введите hex и нажмите «Применить»"
+            value="Выберите поле и нажмите «Данные…»: пакет, ручной ввод "
+            "или бинарный редактор"
         )
         ttk.Label(
             self, textvariable=self.status_var, anchor="w", padding=(8, 0, 8, 6)
@@ -1096,11 +1728,15 @@ class FillWindow(tk.Toplevel):
         index = int(selection[0])
         field = self.fields[index]
         self.selected_var.set(f"{field['name']} · {field['size']} Б")
-        self.value_var.set(format_hex(bytes.fromhex(field["value"])))
-        self.value_entry.focus_set()
-        self.value_entry.selection_range(0, "end")
+        try:
+            data = bytes.fromhex(field["value"])
+        except ValueError:
+            data = bytes(field["size"])
+        self.value_var.set(format_hex(data))
+        self.data_btn.config(state="normal")
+        self.clear_btn.config(state="normal")
 
-    def _apply_value(self) -> None:
+    def _edit_data(self) -> None:
         selection = self.tree.selection()
         if not selection:
             messagebox.showinfo("Поле", "Выберите поле в списке.")
@@ -1108,19 +1744,39 @@ class FillWindow(tk.Toplevel):
         index = int(selection[0])
         field = self.fields[index]
         try:
-            data = hex_to_bytes(self.value_var.get(), field["size"])
-        except ValueError as exc:
-            messagebox.showwarning("Значение", str(exc))
+            initial = bytes.fromhex(field["value"])
+        except ValueError:
+            initial = bytes(field["size"])
+        data = DataDialog.ask(
+            self,
+            title=f"Данные поля «{field['name']}» ({field['size']} Б)",
+            size=field["size"],
+            initial=initial,
+            pad=True,
+        )
+        if data is None:
             return
+        self._apply_bytes(index, data)
+
+    def _clear_value(self) -> None:
+        selection = self.tree.selection()
+        if not selection:
+            return
+        index = int(selection[0])
+        self._apply_bytes(index, bytes(self.fields[index]["size"]))
+
+    def _apply_bytes(self, index: int, data: bytes) -> None:
+        field = self.fields[index]
         field["value"] = data.hex().upper()
         values = list(self.tree.item(str(index), "values"))
         values[3] = format_hex(data)
         self.tree.item(str(index), values=values)
+        self.value_var.set(format_hex(data))
         self._persist()
         self._update_preview()
         self.status_var.set(
-            f"Поле «{field['name']}» = {format_hex(data)} — "
-            "нажмите «Собрать…» или правьте дальше"
+            f"Поле «{field['name']}»: {len(data)} Б — нажмите «Собрать…» "
+            "или правьте дальше"
         )
 
     def _update_preview(self) -> None:
