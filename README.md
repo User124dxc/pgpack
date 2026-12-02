@@ -131,6 +131,17 @@ asyncio.run(main())
 `ensure_schema`, `insert_package`, `list_packages`, `describe_package`,
 `extract_package`, `save_package`, `delete_package`.
 
+## Простой пример
+
+Минимальный скрипт с CRUD — [`examples/simple_db.py`](examples/simple_db.py):
+
+```bash
+python examples/simple_db.py
+```
+
+Он подключается к базе, создаёт таблицу `notes`, вставляет, читает, обновляет
+и удаляет запись.
+
 ## Ограничения
 
 - `BYTEA` в PostgreSQL — до 1 ГБ на значение; для файлов больше лимита нужны
